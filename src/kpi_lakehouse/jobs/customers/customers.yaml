@@ -6,6 +6,9 @@
 job:
   name: customers
   description: Versioned customer data.
+  # The review of this job's test data: null until you review it, then the line that
+  # `make review JOB=customers` prints. No tool writes it.
+  review: "4a695935c889"
   glue:
     worker_type: G.1X
     number_of_workers: 5

@@ -6,6 +6,9 @@
 job:
   name: returns
   description: Event level records of returns of orders placed by customers.
+  # The review of this job's test data: null until you review it, then the line that
+  # `make review JOB=returns` prints. No tool writes it.
+  review: "ccb8be54e06d"
   glue:
     worker_type: G.1X
     number_of_workers: 2

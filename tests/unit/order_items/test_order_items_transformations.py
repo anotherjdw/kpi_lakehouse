@@ -19,11 +19,10 @@ from kpi_lakehouse.jobs.order_items import (
     order_items_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.order_items import expected, inputs
 from tests.helpers import (
     column_types,
-    inputs_message,
-    review_message,
     row_key,
     rows_to_df,
 )
@@ -94,9 +93,7 @@ CONVERT_GROSS_AMOUNT_TO_EUROS_SCHEMA = StructType(
 
 def test_join_order_data(spark: SparkSession) -> None:
     """join_order_data returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("order_items")
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert expected.JOIN_ORDER_DATA_REVIEWED, review_message("order_items", "JOIN_ORDER_DATA")
+    assert review.is_reviewed("order_items"), review.state("order_items")
     df_actual = job.join_order_data(
         rows_to_df(spark, inputs.ORDERS_ROWS, schema_definitions.orders_schema),
         rows_to_df(spark, inputs.ORDER_ITEMS_ROWS, schema_definitions.order_items_raw_schema),
@@ -111,12 +108,7 @@ def test_join_order_data(spark: SparkSession) -> None:
 
 def test_create_gross_amount(spark: SparkSession) -> None:
     """create_gross_amount returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("order_items")
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert expected.CREATE_GROSS_AMOUNT_REVIEWED, review_message(
-        "order_items",
-        "CREATE_GROSS_AMOUNT",
-    )
+    assert review.is_reviewed("order_items"), review.state("order_items")
     df_actual = job.create_gross_amount(
         rows_to_df(spark, expected.JOIN_ORDER_DATA_ROWS, JOIN_ORDER_DATA_SCHEMA),
     )
@@ -130,9 +122,7 @@ def test_create_gross_amount(spark: SparkSession) -> None:
 
 def test_create_net_amount(spark: SparkSession) -> None:
     """create_net_amount returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("order_items")
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert expected.CREATE_NET_AMOUNT_REVIEWED, review_message("order_items", "CREATE_NET_AMOUNT")
+    assert review.is_reviewed("order_items"), review.state("order_items")
     df_actual = job.create_net_amount(
         rows_to_df(spark, expected.CREATE_GROSS_AMOUNT_ROWS, CREATE_GROSS_AMOUNT_SCHEMA),
     )
@@ -146,12 +136,7 @@ def test_create_net_amount(spark: SparkSession) -> None:
 
 def test_convert_gross_amount_to_euros(spark: SparkSession) -> None:
     """convert_gross_amount_to_euros returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("order_items")
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert expected.CONVERT_GROSS_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_GROSS_AMOUNT_TO_EUROS",
-    )
+    assert review.is_reviewed("order_items"), review.state("order_items")
     df_actual = job.convert_gross_amount_to_euros(
         rows_to_df(spark, expected.CREATE_NET_AMOUNT_ROWS, CREATE_NET_AMOUNT_SCHEMA),
     )
@@ -169,12 +154,7 @@ def test_convert_gross_amount_to_euros(spark: SparkSession) -> None:
 
 def test_convert_net_amount_to_euros(spark: SparkSession) -> None:
     """convert_net_amount_to_euros returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("order_items")
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert expected.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
+    assert review.is_reviewed("order_items"), review.state("order_items")
     df_actual = job.convert_net_amount_to_euros(
         rows_to_df(
             spark,

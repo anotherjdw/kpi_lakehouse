@@ -16,16 +16,15 @@ from kpi_lakehouse.jobs.customers import (
     customers_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.customers import expected, inputs
 from tests.helpers import (
     SourceFixture,
     column_types,
     create_catalog_table,
     fixture_dates,
-    inputs_message,
     processing_dates,
     registered_partitions,
-    review_message,
     row_key,
     rows_to_df,
     write_sources,
@@ -72,7 +71,7 @@ def output_table(spark: SparkSession, test_database: str, test_dir: Path) -> Ite
 
 def test_read(spark: SparkSession, test_dir: Path) -> None:
     """read() loads every input row of every source, in its contract's column types."""
-    assert inputs.INPUTS_FILLED, inputs_message("customers")
+    assert review.is_reviewed("customers"), review.state("customers")
     args = job.parse_arguments(write_sources(spark, SOURCES, test_dir))
     sources = job.read(args, processing_dates(SOURCES))
     assert set(sources) == set(SOURCES)
@@ -83,7 +82,7 @@ def test_read(spark: SparkSession, test_dir: Path) -> None:
 
 def test_read_no_data_raises(spark: SparkSession, test_dir: Path) -> None:
     """read() fails for dates with no input rows, since a source may not be empty."""
-    assert inputs.INPUTS_FILLED, inputs_message("customers")
+    assert review.is_reviewed("customers"), review.state("customers")
     args = job.parse_arguments(write_sources(spark, SOURCES, test_dir))
     # Each partitioned source reads the day before its first input row.
     days_before = {
@@ -96,11 +95,7 @@ def test_read_no_data_raises(spark: SparkSession, test_dir: Path) -> None:
 
 def test_transform(spark: SparkSession, test_dir: Path) -> None:
     """transform() over the sources read returns the job's reviewed output rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("customers")
-    assert expected.REMOVE_DELETED_CUSTOMER_RECORDS_REVIEWED, review_message(
-        "customers",
-        "REMOVE_DELETED_CUSTOMER_RECORDS",
-    )
+    assert review.is_reviewed("customers"), review.state("customers")
     args = job.parse_arguments(write_sources(spark, SOURCES, test_dir))
     df_actual = job.transform(**job.read(args, processing_dates(SOURCES)))
     df_expected = rows_to_df(spark, expected.REMOVE_DELETED_CUSTOMER_RECORDS_ROWS, OUTPUT_SCHEMA)
@@ -113,11 +108,7 @@ def test_transform(spark: SparkSession, test_dir: Path) -> None:
 
 def test_write(spark: SparkSession, test_dir: Path, output_table: str) -> None:
     """write() stores the reviewed output rows as parquet and registers them in the table."""
-    assert inputs.INPUTS_FILLED, inputs_message("customers")
-    assert expected.REMOVE_DELETED_CUSTOMER_RECORDS_REVIEWED, review_message(
-        "customers",
-        "REMOVE_DELETED_CUSTOMER_RECORDS",
-    )
+    assert review.is_reviewed("customers"), review.state("customers")
     output = rows_to_df(spark, expected.REMOVE_DELETED_CUSTOMER_RECORDS_ROWS, OUTPUT_SCHEMA)
     job.write(output, str(test_dir), output_table)
     result = spark.read.parquet(str(test_dir))

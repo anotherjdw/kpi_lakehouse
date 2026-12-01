@@ -19,10 +19,10 @@ from kpi_lakehouse.jobs.dim_product import (
     dim_product_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.dim_product import expected, inputs
 from tests.helpers import (
     column_types,
-    review_message,
     row_key,
     rows_to_df,
 )
@@ -78,18 +78,7 @@ SELECT_CATEGORY_PATH_DIMENSIONS_SCHEMA = StructType(
 
 def test_create_valid_to_column(spark: SparkSession) -> None:
     """create_valid_to_column returns exactly its reviewed expected rows."""
-    assert inputs.FLATTEN_CATEGORY_TREE_REVIEWED, review_message(
-        "categories",
-        "FLATTEN_CATEGORY_TREE",
-    )
-    assert inputs.CREATE_PRODUCT_VERSION_ID_REVIEWED, review_message(
-        "products",
-        "CREATE_PRODUCT_VERSION_ID",
-    )
-    assert expected.CREATE_VALID_TO_COLUMN_REVIEWED, review_message(
-        "dim_product",
-        "CREATE_VALID_TO_COLUMN",
-    )
+    assert review.is_reviewed("dim_product"), review.state("dim_product")
     df_actual = job.create_valid_to_column(
         rows_to_df(spark, inputs.PRODUCTS_ROWS, schema_definitions.products_schema),
     )
@@ -107,18 +96,7 @@ def test_create_valid_to_column(spark: SparkSession) -> None:
 
 def test_create_is_current_flag(spark: SparkSession) -> None:
     """create_is_current_flag returns exactly its reviewed expected rows."""
-    assert inputs.FLATTEN_CATEGORY_TREE_REVIEWED, review_message(
-        "categories",
-        "FLATTEN_CATEGORY_TREE",
-    )
-    assert inputs.CREATE_PRODUCT_VERSION_ID_REVIEWED, review_message(
-        "products",
-        "CREATE_PRODUCT_VERSION_ID",
-    )
-    assert expected.CREATE_IS_CURRENT_FLAG_REVIEWED, review_message(
-        "dim_product",
-        "CREATE_IS_CURRENT_FLAG",
-    )
+    assert review.is_reviewed("dim_product"), review.state("dim_product")
     df_actual = job.create_is_current_flag(
         rows_to_df(spark, expected.CREATE_VALID_TO_COLUMN_ROWS, CREATE_VALID_TO_COLUMN_SCHEMA),
     )
@@ -136,18 +114,7 @@ def test_create_is_current_flag(spark: SparkSession) -> None:
 
 def test_select_category_path_dimensions(spark: SparkSession) -> None:
     """select_category_path_dimensions returns exactly its reviewed expected rows."""
-    assert inputs.FLATTEN_CATEGORY_TREE_REVIEWED, review_message(
-        "categories",
-        "FLATTEN_CATEGORY_TREE",
-    )
-    assert inputs.CREATE_PRODUCT_VERSION_ID_REVIEWED, review_message(
-        "products",
-        "CREATE_PRODUCT_VERSION_ID",
-    )
-    assert expected.SELECT_CATEGORY_PATH_DIMENSIONS_REVIEWED, review_message(
-        "dim_product",
-        "SELECT_CATEGORY_PATH_DIMENSIONS",
-    )
+    assert review.is_reviewed("dim_product"), review.state("dim_product")
     df_actual = job.select_category_path_dimensions(
         rows_to_df(spark, inputs.CATEGORIES_ROWS, schema_definitions.categories_schema),
     )
@@ -165,15 +132,7 @@ def test_select_category_path_dimensions(spark: SparkSession) -> None:
 
 def test_join_category_path(spark: SparkSession) -> None:
     """join_category_path returns exactly its reviewed expected rows."""
-    assert inputs.FLATTEN_CATEGORY_TREE_REVIEWED, review_message(
-        "categories",
-        "FLATTEN_CATEGORY_TREE",
-    )
-    assert inputs.CREATE_PRODUCT_VERSION_ID_REVIEWED, review_message(
-        "products",
-        "CREATE_PRODUCT_VERSION_ID",
-    )
-    assert expected.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
+    assert review.is_reviewed("dim_product"), review.state("dim_product")
     df_actual = job.join_category_path(
         rows_to_df(spark, expected.CREATE_IS_CURRENT_FLAG_ROWS, CREATE_IS_CURRENT_FLAG_SCHEMA),
         rows_to_df(

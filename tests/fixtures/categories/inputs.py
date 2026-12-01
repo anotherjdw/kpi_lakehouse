@@ -1,7 +1,8 @@
 """Input rows for the categories tests, one list per source.
 
-Replace the example rows with 3-5 rows that exercise the transformations, then set
-INPUTS_FILLED = True. Column names and types follow each source's contract.
+Each source's rows follow its contract; a source that reads another job's output follows that
+job's output contract. They are reviewed together with expected.py: run
+`make review JOB=categories`.
 """
 
 from datetime import date, datetime
@@ -10,152 +11,80 @@ from hashlib import md5, sha256
 
 from pyspark.sql import Row
 
-INPUTS_FILLED = True
-
-# One export, on 18 October 2026, of the seven leaf categories on products and every ancestor
-# they need to be flattened: 20 categories, as shop_simulator's engine.py numbers config.yaml's
-# category tree. Paths are three levels deep (Department > Category > Leaf), except Running
-# Shirts at four (Sport > Running > Running Apparel > Running Shirts). Sport and Home each
-# have two branches. updated_at is the simulator's: 1000 days before its start, 2024-01-01.
-CATEGORIES_ROWS = [
+CATEGORIES_ROWS: list[Row] = [
+    # C1 (flatten_category_tree): A root category, a child at level 2, a grandchild at level 3 and a
+    #   great-grandchild at level 4, so levels 1 to 4 are each filled by the category at that depth
+    #   and deeper levels are null
     Row(
         category_id="CAT-0001",
-        category_name="Women",
+        category_name="Home and Garden",
         parent_category_id=None,
         is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
+        updated_at=datetime(2026, 9, 30, 11, 14, 52, 380000),
     ),
+    # C1 (flatten_category_tree): A root category, a child at level 2, a grandchild at level 3 and a
+    #   great-grandchild at level 4, so levels 1 to 4 are each filled by the category at that depth
+    #   and deeper levels are null
     Row(
         category_id="CAT-0002",
-        category_name="Clothing",
+        category_name="Kitchen Textiles",
         parent_category_id="CAT-0001",
         is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
+        updated_at=datetime(2026, 10, 2, 8, 30),
     ),
+    # C1 (flatten_category_tree): A root category, a child at level 2, a grandchild at level 3 and a
+    #   great-grandchild at level 4, so levels 1 to 4 are each filled by the category at that depth
+    #   and deeper levels are null
     Row(
-        category_id="CAT-0004",
-        category_name="Tops",
+        category_id="CAT-0003",
+        category_name="Table Linens",
         parent_category_id="CAT-0002",
         is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
+        updated_at=datetime(2026, 10, 5, 9, 15, 30),
     ),
+    # C1 (flatten_category_tree): A root category, a child at level 2, a grandchild at level 3 and a
+    #   great-grandchild at level 4, so levels 1 to 4 are each filled by the category at that depth
+    #   and deeper levels are null
     Row(
-        category_id="CAT-0014",
-        category_name="Men",
+        category_id="CAT-0004",
+        category_name="Napkins",
+        parent_category_id="CAT-0003",
+        is_active=False,
+        updated_at=datetime(2026, 11, 4, 6, 48, 9, 725000),
+    ),
+    # C2 (optional columns): every optional column empty
+    Row(
+        category_id="CAT-0010",
+        category_name="Sports",
         parent_category_id=None,
         is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
+        updated_at=datetime(2026, 9, 15, 10, 0),
     ),
+    # C3 (links): two rows pointing to the same value of a linked column, and a value no row points
+    #   to
     Row(
-        category_id="CAT-0015",
-        category_name="Clothing",
-        parent_category_id="CAT-0014",
-        is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
-    ),
-    Row(
-        category_id="CAT-0017",
-        category_name="T-Shirts",
-        parent_category_id="CAT-0015",
-        is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
-    ),
-    Row(
-        category_id="CAT-0023",
-        category_name="Kids",
+        category_id="CAT-0020",
+        category_name="Lighting",
         parent_category_id=None,
         is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
+        updated_at=datetime(2026, 9, 20, 12, 0),
     ),
+    # C3 (links): two rows pointing to the same value of a linked column, and a value no row points
+    #   to
     Row(
-        category_id="CAT-0024",
-        category_name="Girls",
-        parent_category_id="CAT-0023",
+        category_id="CAT-0021",
+        category_name="Desk Lamps",
+        parent_category_id="CAT-0020",
         is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
+        updated_at=datetime(2026, 9, 21, 12, 0),
     ),
+    # C3 (links): two rows pointing to the same value of a linked column, and a value no row points
+    #   to
     Row(
-        category_id="CAT-0025",
-        category_name="Girls Clothing",
-        parent_category_id="CAT-0024",
+        category_id="CAT-0022",
+        category_name="Floor Lamps",
+        parent_category_id="CAT-0020",
         is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
-    ),
-    Row(
-        category_id="CAT-0030",
-        category_name="Sport",
-        parent_category_id=None,
-        is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
-    ),
-    Row(
-        category_id="CAT-0031",
-        category_name="Running",
-        parent_category_id="CAT-0030",
-        is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
-    ),
-    Row(
-        category_id="CAT-0035",
-        category_name="Running Apparel",
-        parent_category_id="CAT-0031",
-        is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
-    ),
-    Row(
-        category_id="CAT-0036",
-        category_name="Running Shirts",
-        parent_category_id="CAT-0035",
-        is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
-    ),
-    Row(
-        category_id="CAT-0038",
-        category_name="Fitness",
-        parent_category_id="CAT-0030",
-        is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
-    ),
-    Row(
-        category_id="CAT-0039",
-        category_name="Yoga Mats",
-        parent_category_id="CAT-0038",
-        is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
-    ),
-    Row(
-        category_id="CAT-0044",
-        category_name="Home",
-        parent_category_id=None,
-        is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
-    ),
-    Row(
-        category_id="CAT-0045",
-        category_name="Kitchen",
-        parent_category_id="CAT-0044",
-        is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
-    ),
-    Row(
-        category_id="CAT-0047",
-        category_name="Knives",
-        parent_category_id="CAT-0045",
-        is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
-    ),
-    Row(
-        category_id="CAT-0048",
-        category_name="Living",
-        parent_category_id="CAT-0044",
-        is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
-    ),
-    Row(
-        category_id="CAT-0049",
-        category_name="Cushions",
-        parent_category_id="CAT-0048",
-        is_active=True,
-        updated_at=datetime(2021, 4, 6, 0, 0),
+        updated_at=datetime(2026, 9, 22, 12, 0),
     ),
 ]

@@ -6,6 +6,9 @@
 job:
   name: fact_session
   description: One row per session and event date, with its date key, landing marketing channel, customer version and whether it led to an order.
+  # The review of this job's test data: null until you review it, then the line that
+  # `make review JOB=fact_session` prints. No tool writes it.
+  review: "6a0d19792888"
   glue:
     worker_type: G.1X
     number_of_workers: 2

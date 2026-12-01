@@ -6,6 +6,9 @@
 job:
   name: categories
   description: Internal flattened catalog of product categories.
+  # The review of this job's test data: null until you review it, then the line that
+  # `make review JOB=categories` prints. No tool writes it.
+  review: "ac2c8c219356"
   glue:
     worker_type: G.1X
     number_of_workers: 2

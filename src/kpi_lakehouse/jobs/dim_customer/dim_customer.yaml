@@ -6,6 +6,9 @@
 job:
   name: dim_customer
   description: Dimension table providing additional anonymized data relating to current and former customers.
+  # The review of this job's test data: null until you review it, then the line that
+  # `make review JOB=dim_customer` prints. No tool writes it.
+  review: "c85150bbddd0"
   glue:
     worker_type: G.1X
     number_of_workers: 5

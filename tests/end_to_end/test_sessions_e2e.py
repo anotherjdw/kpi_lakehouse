@@ -20,6 +20,7 @@ from kpi_lakehouse.jobs.sessions import (
     sessions as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.sessions import expected, inputs
 from tests.helpers import (
     SourceFixture,
@@ -28,7 +29,6 @@ from tests.helpers import (
     fixture_dates,
     processing_dates,
     registered_partitions,
-    review_message,
     row_key,
     rows_to_df,
     write_sources,
@@ -66,14 +66,7 @@ def test_run_end_to_end(
     spark: SparkSession, test_dir: Path, monkeypatch: pytest.MonkeyPatch, output_table: str
 ) -> None:
     """run() writes exactly the job's reviewed output rows and registers them in the table."""
-    assert inputs.DERIVE_MARKETING_CHANNEL_REVIEWED, review_message(
-        "session_events",
-        "DERIVE_MARKETING_CHANNEL",
-    )
-    assert expected.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
+    assert review.is_reviewed("sessions"), review.state("sessions")
     dates = processing_dates(SOURCES)
     output_path = str(test_dir / "output")
     argv = [

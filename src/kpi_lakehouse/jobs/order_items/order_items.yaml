@@ -6,6 +6,9 @@
 job:
   name: order_items
   description: Items contained in orders placed by the customer.
+  # The review of this job's test data: null until you review it, then the line that
+  # `make review JOB=order_items` prints. No tool writes it.
+  review: "f6dc2b07e153"
   glue:
     worker_type: G.1X
     number_of_workers: 2

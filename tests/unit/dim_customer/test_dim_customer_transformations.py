@@ -20,10 +20,10 @@ from kpi_lakehouse.jobs.dim_customer import (
     dim_customer_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.dim_customer import expected, inputs
 from tests.helpers import (
     column_types,
-    review_message,
     row_key,
     rows_to_df,
 )
@@ -70,14 +70,7 @@ CREATE_IS_CURRENT_FLAG_SCHEMA = StructType(
 
 def test_create_valid_to_column(spark: SparkSession) -> None:
     """create_valid_to_column returns exactly its reviewed expected rows."""
-    assert inputs.REMOVE_DELETED_CUSTOMER_RECORDS_REVIEWED, review_message(
-        "customers",
-        "REMOVE_DELETED_CUSTOMER_RECORDS",
-    )
-    assert expected.CREATE_VALID_TO_COLUMN_REVIEWED, review_message(
-        "dim_customer",
-        "CREATE_VALID_TO_COLUMN",
-    )
+    assert review.is_reviewed("dim_customer"), review.state("dim_customer")
     df_actual = job.create_valid_to_column(
         rows_to_df(spark, inputs.CUSTOMERS_ROWS, schema_definitions.customers_schema),
     )
@@ -95,14 +88,7 @@ def test_create_valid_to_column(spark: SparkSession) -> None:
 
 def test_create_is_current_flag(spark: SparkSession) -> None:
     """create_is_current_flag returns exactly its reviewed expected rows."""
-    assert inputs.REMOVE_DELETED_CUSTOMER_RECORDS_REVIEWED, review_message(
-        "customers",
-        "REMOVE_DELETED_CUSTOMER_RECORDS",
-    )
-    assert expected.CREATE_IS_CURRENT_FLAG_REVIEWED, review_message(
-        "dim_customer",
-        "CREATE_IS_CURRENT_FLAG",
-    )
+    assert review.is_reviewed("dim_customer"), review.state("dim_customer")
     df_actual = job.create_is_current_flag(
         rows_to_df(spark, expected.CREATE_VALID_TO_COLUMN_ROWS, CREATE_VALID_TO_COLUMN_SCHEMA),
     )
@@ -120,11 +106,7 @@ def test_create_is_current_flag(spark: SparkSession) -> None:
 
 def test_select_dimensions(spark: SparkSession) -> None:
     """select_dimensions returns exactly its reviewed expected rows."""
-    assert inputs.REMOVE_DELETED_CUSTOMER_RECORDS_REVIEWED, review_message(
-        "customers",
-        "REMOVE_DELETED_CUSTOMER_RECORDS",
-    )
-    assert expected.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
+    assert review.is_reviewed("dim_customer"), review.state("dim_customer")
     df_actual = job.select_dimensions(
         rows_to_df(spark, expected.CREATE_IS_CURRENT_FLAG_ROWS, CREATE_IS_CURRENT_FLAG_SCHEMA),
     )

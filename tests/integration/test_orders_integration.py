@@ -19,16 +19,15 @@ from kpi_lakehouse.jobs.orders import (
 )
 from kpi_lakehouse.utils.schema import schema_definitions
 from kpi_lakehouse.utils.spark import spark_session
+from tests import review
 from tests.fixtures.orders import expected, inputs
 from tests.helpers import (
     SourceFixture,
     column_types,
     create_catalog_table,
     fixture_dates,
-    inputs_message,
     processing_dates,
     registered_partitions,
-    review_message,
     row_key,
     rows_to_df,
     write_sources,
@@ -89,8 +88,7 @@ def output_table(spark: SparkSession, test_database: str, test_dir: Path) -> Ite
 
 def test_read(spark: SparkSession, test_dir: Path) -> None:
     """read() loads every input row of every source, in its contract's column types."""
-    assert inputs.INPUTS_FILLED, inputs_message("orders")
-    assert inputs.COALESCE_RATE_DATE_REVIEWED, review_message("fx_rates", "COALESCE_RATE_DATE")
+    assert review.is_reviewed("orders"), review.state("orders")
     args = job.parse_arguments(write_sources(spark, SOURCES, test_dir))
     sources = job.read(args, processing_dates(SOURCES))
     assert set(sources) == set(SOURCES)
@@ -101,8 +99,7 @@ def test_read(spark: SparkSession, test_dir: Path) -> None:
 
 def test_read_no_data_raises(spark: SparkSession, test_dir: Path) -> None:
     """read() fails for dates with no input rows, since a source may not be empty."""
-    assert inputs.INPUTS_FILLED, inputs_message("orders")
-    assert inputs.COALESCE_RATE_DATE_REVIEWED, review_message("fx_rates", "COALESCE_RATE_DATE")
+    assert review.is_reviewed("orders"), review.state("orders")
     args = job.parse_arguments(write_sources(spark, SOURCES, test_dir))
     # Each partitioned source reads the day before its first input row.
     days_before = {
@@ -115,9 +112,7 @@ def test_read_no_data_raises(spark: SparkSession, test_dir: Path) -> None:
 
 def test_transform(spark: SparkSession, test_dir: Path) -> None:
     """transform() over the sources read returns the job's reviewed output rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("orders")
-    assert inputs.COALESCE_RATE_DATE_REVIEWED, review_message("fx_rates", "COALESCE_RATE_DATE")
-    assert expected.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
+    assert review.is_reviewed("orders"), review.state("orders")
     args = job.parse_arguments(write_sources(spark, SOURCES, test_dir))
     df_actual = job.transform(**job.read(args, processing_dates(SOURCES)))
     df_expected = rows_to_df(spark, expected.CONVERT_SHIPPING_FEE_ROWS, OUTPUT_SCHEMA)
@@ -130,9 +125,7 @@ def test_transform(spark: SparkSession, test_dir: Path) -> None:
 
 def test_write(spark: SparkSession, test_dir: Path, output_table: str) -> None:
     """write() stores the reviewed output rows as parquet and registers them in the table."""
-    assert inputs.INPUTS_FILLED, inputs_message("orders")
-    assert inputs.COALESCE_RATE_DATE_REVIEWED, review_message("fx_rates", "COALESCE_RATE_DATE")
-    assert expected.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
+    assert review.is_reviewed("orders"), review.state("orders")
     output = rows_to_df(spark, expected.CONVERT_SHIPPING_FEE_ROWS, OUTPUT_SCHEMA)
     job.write(output, str(test_dir), output_table)
     result = spark.read.parquet(str(test_dir))

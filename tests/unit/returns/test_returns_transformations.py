@@ -20,11 +20,10 @@ from kpi_lakehouse.jobs.returns import (
     returns_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.returns import expected, inputs
 from tests.helpers import (
     column_types,
-    inputs_message,
-    review_message,
     row_key,
     rows_to_df,
 )
@@ -105,15 +104,7 @@ CONVERT_REFUND_AMOUNT_SCHEMA = StructType(
 
 def test_create_updated_date_column(spark: SparkSession) -> None:
     """create_updated_date_column returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("returns")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert expected.CREATE_UPDATED_DATE_COLUMN_REVIEWED, review_message(
-        "returns",
-        "CREATE_UPDATED_DATE_COLUMN",
-    )
+    assert review.is_reviewed("returns"), review.state("returns")
     df_actual = job.create_updated_date_column(
         rows_to_df(spark, inputs.RETURNS_ROWS, schema_definitions.returns_raw_schema),
     )
@@ -131,12 +122,7 @@ def test_create_updated_date_column(spark: SparkSession) -> None:
 
 def test_keep_latest_status(spark: SparkSession) -> None:
     """keep_latest_status returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("returns")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert expected.KEEP_LATEST_STATUS_REVIEWED, review_message("returns", "KEEP_LATEST_STATUS")
+    assert review.is_reviewed("returns"), review.state("returns")
     df_actual = job.keep_latest_status(
         rows_to_df(
             spark,
@@ -154,15 +140,7 @@ def test_keep_latest_status(spark: SparkSession) -> None:
 
 def test_join_order_items_data(spark: SparkSession) -> None:
     """join_order_items_data returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("returns")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert expected.JOIN_ORDER_ITEMS_DATA_REVIEWED, review_message(
-        "returns",
-        "JOIN_ORDER_ITEMS_DATA",
-    )
+    assert review.is_reviewed("returns"), review.state("returns")
     df_actual = job.join_order_items_data(
         rows_to_df(spark, expected.KEEP_LATEST_STATUS_ROWS, KEEP_LATEST_STATUS_SCHEMA),
         rows_to_df(spark, inputs.ORDER_ITEMS_ROWS, schema_definitions.order_items_schema),
@@ -181,15 +159,7 @@ def test_join_order_items_data(spark: SparkSession) -> None:
 
 def test_convert_refund_amount(spark: SparkSession) -> None:
     """convert_refund_amount returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("returns")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert expected.CONVERT_REFUND_AMOUNT_REVIEWED, review_message(
-        "returns",
-        "CONVERT_REFUND_AMOUNT",
-    )
+    assert review.is_reviewed("returns"), review.state("returns")
     df_actual = job.convert_refund_amount(
         rows_to_df(spark, expected.JOIN_ORDER_ITEMS_DATA_ROWS, JOIN_ORDER_ITEMS_DATA_SCHEMA),
     )
@@ -207,12 +177,7 @@ def test_convert_refund_amount(spark: SparkSession) -> None:
 
 def test_compute_net_refund(spark: SparkSession) -> None:
     """compute_net_refund returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("returns")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert expected.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
+    assert review.is_reviewed("returns"), review.state("returns")
     df_actual = job.compute_net_refund(
         rows_to_df(spark, expected.CONVERT_REFUND_AMOUNT_ROWS, CONVERT_REFUND_AMOUNT_SCHEMA),
     )

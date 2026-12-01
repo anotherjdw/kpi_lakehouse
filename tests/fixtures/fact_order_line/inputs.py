@@ -1,8 +1,8 @@
 """Input rows for the fact_order_line tests, one list per source.
 
-Every source reads another job's output, so its rows are that job's expected output rows,
-imported from its fixtures below with their REVIEWED flag. There is nothing to fill in
-here; the tests fail until those rows are reviewed.
+Each source's rows follow its contract; a source that reads another job's output follows that
+job's output contract. They are reviewed together with expected.py: run
+`make review JOB=fact_order_line`.
 """
 
 from datetime import date, datetime
@@ -11,15 +11,1058 @@ from hashlib import md5, sha256
 
 from pyspark.sql import Row
 
-from tests.fixtures.dim_customer.expected import SELECT_DIMENSIONS_REVIEWED
-from tests.fixtures.dim_customer.expected import SELECT_DIMENSIONS_ROWS as DIM_CUSTOMER_ROWS
-from tests.fixtures.dim_product.expected import JOIN_CATEGORY_PATH_REVIEWED
-from tests.fixtures.dim_product.expected import JOIN_CATEGORY_PATH_ROWS as DIM_PRODUCT_ROWS
-from tests.fixtures.order_items.expected import CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED
-from tests.fixtures.order_items.expected import CONVERT_NET_AMOUNT_TO_EUROS_ROWS as ORDER_ITEMS_ROWS
-from tests.fixtures.orders.expected import CONVERT_SHIPPING_FEE_REVIEWED
-from tests.fixtures.orders.expected import CONVERT_SHIPPING_FEE_ROWS as ORDERS_ROWS
-from tests.fixtures.returns.expected import COMPUTE_NET_REFUND_REVIEWED
-from tests.fixtures.returns.expected import COMPUTE_NET_REFUND_ROWS as RETURNS_ROWS
-from tests.fixtures.sessions.expected import AGGREGATE_SESSION_EVENTS_REVIEWED
-from tests.fixtures.sessions.expected import AGGREGATE_SESSION_EVENTS_ROWS as SESSIONS_ROWS
+DIM_CUSTOMER_ROWS: list[Row] = [
+    # C6 (join_customer_version_to_order_data): Customer 1 has two versions, one ending and one
+    #   starting on the order date (only the second matches); order 3's customer has no version.
+    Row(
+        valid_from=date(2026, 5, 19),
+        customer_id="C0000001",
+        country_code="DE",
+        postal_code="12345",
+        customer_segment="standard",
+        marketing_opt_in=False,
+        customer_version_id="e1c4a7d02b9f6e3a8c5d1f7b4e0a9c2d6f3b8e5a1c7d4f0b9e2a6c3d8f5b1e7a",
+        birth_year=1985,
+        valid_to=date(2026, 7, 6),
+        is_current=False,
+    ),
+    # C6 (join_customer_version_to_order_data): Customer 1 has two versions, one ending and one
+    #   starting on the order date (only the second matches); order 3's customer has no version.
+    Row(
+        valid_from=date(2026, 7, 6),
+        customer_id="C0000001",
+        country_code="DE",
+        postal_code="12345",
+        customer_segment="plus",
+        marketing_opt_in=True,
+        customer_version_id="52d8f1b6e3a9c0d7f4b2e8a5c1d6f9b3e0a7c4d2f8b5e1a9c6d3f0b7e4a2c8d5",
+        birth_year=1985,
+        valid_to=None,
+        is_current=True,
+    ),
+    # C17 (optional columns): every optional column empty
+    Row(
+        valid_from=date(2026, 6, 4),
+        customer_id="C0000011",
+        country_code=None,
+        postal_code=None,
+        customer_segment="standard",
+        marketing_opt_in=False,
+        customer_version_id="1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809",
+        birth_year=None,
+        valid_to=None,
+        is_current=True,
+    ),
+    # C18 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        valid_from=date(2026, 6, 13),
+        customer_id="C0000012",
+        country_code="DE",
+        postal_code="12345",
+        customer_segment="standard",
+        marketing_opt_in=True,
+        customer_version_id="2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a",
+        birth_year=1990,
+        valid_to=date(2026, 6, 23),
+        is_current=False,
+    ),
+    # C18 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        valid_from=date(2026, 6, 23),
+        customer_id="C0000012",
+        country_code="DE",
+        postal_code="12345",
+        customer_segment="plus",
+        marketing_opt_in=True,
+        customer_version_id="3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b",
+        birth_year=1990,
+        valid_to=None,
+        is_current=True,
+    ),
+]
+
+DIM_PRODUCT_ROWS: list[Row] = [
+    # C7 (join_product_version_to_orders_data): Product 1 has two versions with the same boundary
+    #   dates (only the second matches order 1); product 3 of order 3 has no version.
+    Row(
+        valid_from=date(2026, 5, 19),
+        product_id="P00001",
+        sku="SKU-SP-000001",
+        product_name="Trail Runner 2",
+        brand="Nordwind",
+        category_id="CAT-0031",
+        list_price_eur=Decimal("59.95"),
+        cost_price_eur=Decimal("28.00"),
+        is_active=True,
+        launched_date=date(2024, 11, 18),
+        product_version_id="a83f1c6e9d2b5f08c4e7a1d3b6f9c2e5a8d0b4f7c1e3a6d9b2f5c8e0a4d7b1f3",
+        valid_to=date(2026, 7, 6),
+        is_current=False,
+        category_id_level_1="CAT-0001",
+        category_id_level_2="CAT-0004",
+        category_id_level_3=None,
+        category_id_level_4=None,
+    ),
+    # C7 (join_product_version_to_orders_data): Product 1 has two versions with the same boundary
+    #   dates (only the second matches order 1); product 3 of order 3 has no version.
+    Row(
+        valid_from=date(2026, 7, 6),
+        product_id="P00001",
+        sku="SKU-SP-000001",
+        product_name="Trail Runner 2",
+        brand="Nordwind",
+        category_id="CAT-0031",
+        list_price_eur=Decimal("59.95"),
+        cost_price_eur=Decimal("30.00"),
+        is_active=True,
+        launched_date=date(2024, 11, 18),
+        product_version_id="0d6b9e2f5a8c1d4e7b0f3a6c9d2e5b8f1a4c7d0e3b6f9a2c5d8e1b4f7a0c3d6e",
+        valid_to=None,
+        is_current=True,
+        category_id_level_1="CAT-0001",
+        category_id_level_2="CAT-0004",
+        category_id_level_3=None,
+        category_id_level_4=None,
+    ),
+    # C8 (create_cost_column): Line 1 costs 2 x 30.00 and line 2 costs 3 x 4.85; order 3's line has
+    #   no cost price so cost_eur is null.
+    Row(
+        valid_from=date(2026, 6, 4),
+        product_id="P00002",
+        sku="SKU-HO-000002",
+        product_name="Linen Tea Towel Set",
+        brand="Fjell & Sons",
+        category_id="CAT-0007",
+        list_price_eur=Decimal("14.50"),
+        cost_price_eur=Decimal("4.85"),
+        is_active=True,
+        launched_date=date(2025, 1, 2),
+        product_version_id="b7d4f1a8c5e2093b6d1f4a7c0e3b9d2f5a8c1e4b7d0f3a6c9e2b5d8f1a4c7e0b",
+        valid_to=None,
+        is_current=True,
+        category_id_level_1="CAT-0002",
+        category_id_level_2=None,
+        category_id_level_3=None,
+        category_id_level_4=None,
+    ),
+    # C9 (create_gross_margin_column): A new line of order 1 whose cost (25.00) exceeds its net
+    #   amount (20.00), giving margin -5.00; other lines show positive or null margin.
+    Row(
+        valid_from=date(2026, 6, 18),
+        product_id="P00004",
+        sku="SKU-EL-000004",
+        product_name="Arc Desk Lamp",
+        brand="Nordwind",
+        category_id="CAT-0042",
+        list_price_eur=Decimal("23.80"),
+        cost_price_eur=Decimal("25.00"),
+        is_active=True,
+        launched_date=date(2025, 9, 13),
+        product_version_id="c2e5a8d1f4b7093c6e9a2d5f8b1c4e7a0d3f6b9c2e5a8d1f4b7093c6e9a2d5f8",
+        valid_to=None,
+        is_current=True,
+        category_id_level_1="CAT-0001",
+        category_id_level_2=None,
+        category_id_level_3=None,
+        category_id_level_4=None,
+    ),
+    # C17 (optional columns): every optional column empty
+    Row(
+        valid_from=date(2026, 6, 4),
+        product_id="P00011",
+        sku="SKU-HO-000011",
+        product_name="Linen Tea Towel Set",
+        brand="Fjell & Sons",
+        category_id="CAT-0007",
+        list_price_eur=Decimal("10.00"),
+        cost_price_eur=Decimal("4.00"),
+        is_active=True,
+        launched_date=date(2025, 2, 2),
+        product_version_id="4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c",
+        valid_to=None,
+        is_current=True,
+        category_id_level_1="CAT-0002",
+        category_id_level_2=None,
+        category_id_level_3=None,
+        category_id_level_4=None,
+    ),
+    # C18 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        valid_from=date(2026, 6, 13),
+        product_id="P00012",
+        sku="SKU-HO-000012",
+        product_name="Arc Desk Lamp",
+        brand="Nordwind",
+        category_id="CAT-0007",
+        list_price_eur=Decimal("10.00"),
+        cost_price_eur=Decimal("20.00"),
+        is_active=True,
+        launched_date=date(2025, 2, 2),
+        product_version_id="5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+        valid_to=date(2026, 6, 23),
+        is_current=False,
+        category_id_level_1="CAT-0002",
+        category_id_level_2=None,
+        category_id_level_3=None,
+        category_id_level_4=None,
+    ),
+    # C18 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        valid_from=date(2026, 6, 23),
+        product_id="P00012",
+        sku="SKU-HO-000012",
+        product_name="Arc Desk Lamp",
+        brand="Nordwind",
+        category_id="CAT-0007",
+        list_price_eur=Decimal("10.00"),
+        cost_price_eur=Decimal("22.00"),
+        is_active=True,
+        launched_date=date(2025, 2, 2),
+        product_version_id="6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e",
+        valid_to=None,
+        is_current=True,
+        category_id_level_1="CAT-0002",
+        category_id_level_2=None,
+        category_id_level_3=None,
+        category_id_level_4=None,
+    ),
+]
+
+ORDER_ITEMS_ROWS: list[Row] = [
+    # C4 (join_order_items_to_orders): Two items match order 1 on id and date; a third item of order
+    #   1 has another order_date and is dropped; order 2 has no items and is dropped.
+    Row(
+        order_date=date(2026, 7, 6),
+        order_id="ORD-000000001",
+        line_number=1,
+        product_id="P00001",
+        quantity=2,
+        unit_price=Decimal("59.95"),
+        discount_amount=Decimal("0.00"),
+        tax_rate=Decimal("0.1900"),
+        rate=Decimal("1.00000000"),
+        gross_amount_eur=Decimal("119.90"),
+        net_amount_eur=Decimal("100.76"),
+    ),
+    # C4 (join_order_items_to_orders): Two items match order 1 on id and date; a third item of order
+    #   1 has another order_date and is dropped; order 2 has no items and is dropped.
+    Row(
+        order_date=date(2026, 7, 6),
+        order_id="ORD-000000001",
+        line_number=2,
+        product_id="P00002",
+        quantity=3,
+        unit_price=Decimal("14.50"),
+        discount_amount=Decimal("4.50"),
+        tax_rate=Decimal("0.1900"),
+        rate=Decimal("1.00000000"),
+        gross_amount_eur=Decimal("39.00"),
+        net_amount_eur=Decimal("32.77"),
+    ),
+    # C4 (join_order_items_to_orders): Two items match order 1 on id and date; a third item of order
+    #   1 has another order_date and is dropped; order 2 has no items and is dropped.
+    Row(
+        order_date=date(2026, 7, 7),
+        order_id="ORD-000000001",
+        line_number=3,
+        product_id="P00001",
+        quantity=1,
+        unit_price=Decimal("59.95"),
+        discount_amount=Decimal("0.00"),
+        tax_rate=Decimal("0.1900"),
+        rate=Decimal("1.00000000"),
+        gross_amount_eur=Decimal("59.95"),
+        net_amount_eur=Decimal("50.38"),
+    ),
+    # C6 (join_customer_version_to_order_data): Customer 1 has two versions, one ending and one
+    #   starting on the order date (only the second matches); order 3's customer has no version.
+    Row(
+        order_date=date(2026, 7, 8),
+        order_id="ORD-000000003",
+        line_number=1,
+        product_id="P00003",
+        quantity=1,
+        unit_price=Decimal("10.00"),
+        discount_amount=Decimal("0.00"),
+        tax_rate=Decimal("0.1900"),
+        rate=Decimal("1.00000000"),
+        gross_amount_eur=Decimal("10.00"),
+        net_amount_eur=Decimal("8.40"),
+    ),
+    # C9 (create_gross_margin_column): A new line of order 1 whose cost (25.00) exceeds its net
+    #   amount (20.00), giving margin -5.00; other lines show positive or null margin.
+    Row(
+        order_date=date(2026, 7, 6),
+        order_id="ORD-000000001",
+        line_number=4,
+        product_id="P00004",
+        quantity=1,
+        unit_price=Decimal("23.80"),
+        discount_amount=Decimal("0.00"),
+        tax_rate=Decimal("0.1900"),
+        rate=Decimal("1.00000000"),
+        gross_amount_eur=Decimal("23.80"),
+        net_amount_eur=Decimal("20.00"),
+    ),
+    # C11 (fill_missing_returns): Order 3 line 2 has a received return with null net refund
+    #   (quantity 1, refund 0.00); order 3 line 1 has no return and gets 0 and 0.00.
+    Row(
+        order_date=date(2026, 7, 8),
+        order_id="ORD-000000003",
+        line_number=2,
+        product_id="P00002",
+        quantity=1,
+        unit_price=Decimal("14.50"),
+        discount_amount=Decimal("0.00"),
+        tax_rate=Decimal("0.1900"),
+        rate=Decimal("1.00000000"),
+        gross_amount_eur=Decimal("14.50"),
+        net_amount_eur=Decimal("12.18"),
+    ),
+    # C13 (join_session_channel): Order 1 gets its session's landing channel (email); order 3 has no
+    #   session and order 4 has a session_id that no session row has, so both get null.
+    Row(
+        order_date=date(2026, 7, 8),
+        order_id="ORD-000000004",
+        line_number=1,
+        product_id="P00002",
+        quantity=1,
+        unit_price=Decimal("14.50"),
+        discount_amount=Decimal("0.00"),
+        tax_rate=Decimal("0.1900"),
+        rate=Decimal("1.00000000"),
+        gross_amount_eur=Decimal("14.50"),
+        net_amount_eur=Decimal("12.18"),
+    ),
+    # C15 (create_mkt_channel): Order 1 keeps its session channel over its fallback (paid_social);
+    #   order 3 uses the fallback (email); order 4 has neither so direct; order 5's session exists
+    #   with a null channel and no fallback, so direct.
+    Row(
+        order_date=date(2026, 7, 8),
+        order_id="ORD-000000005",
+        line_number=1,
+        product_id="P00002",
+        quantity=1,
+        unit_price=Decimal("14.50"),
+        discount_amount=Decimal("0.00"),
+        tax_rate=Decimal("0.1900"),
+        rate=Decimal("1.00000000"),
+        gross_amount_eur=Decimal("14.50"),
+        net_amount_eur=Decimal("12.18"),
+    ),
+    # C16 (create_date_key): An order on 2026-09-08 with single-digit month and day gives date_key
+    #   20260908.
+    Row(
+        order_date=date(2026, 9, 8),
+        order_id="ORD-000000006",
+        line_number=1,
+        product_id="P00002",
+        quantity=1,
+        unit_price=Decimal("14.50"),
+        discount_amount=Decimal("0.00"),
+        tax_rate=Decimal("0.1900"),
+        rate=Decimal("1.00000000"),
+        gross_amount_eur=Decimal("14.50"),
+        net_amount_eur=Decimal("12.18"),
+    ),
+    # C17 (optional columns): every optional column empty
+    Row(
+        order_date=date(2026, 7, 9),
+        order_id="ORD-000000011",
+        line_number=1,
+        product_id="P00011",
+        quantity=1,
+        unit_price=Decimal("10.00"),
+        discount_amount=Decimal("0.00"),
+        tax_rate=Decimal("0.1900"),
+        rate=None,
+        gross_amount_eur=None,
+        net_amount_eur=None,
+    ),
+    # C18 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        order_date=date(2026, 7, 9),
+        order_id="ORD-000000012",
+        line_number=1,
+        product_id="P00012",
+        quantity=5,
+        unit_price=Decimal("10.00"),
+        discount_amount=Decimal("0.00"),
+        tax_rate=Decimal("0.1900"),
+        rate=Decimal("1.00000000"),
+        gross_amount_eur=Decimal("50.00"),
+        net_amount_eur=Decimal("42.02"),
+    ),
+    # C18 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        order_date=date(2026, 7, 10),
+        order_id="ORD-000000013",
+        line_number=1,
+        product_id="P00012",
+        quantity=5,
+        unit_price=Decimal("10.00"),
+        discount_amount=Decimal("0.00"),
+        tax_rate=Decimal("0.1900"),
+        rate=Decimal("1.00000000"),
+        gross_amount_eur=Decimal("50.00"),
+        net_amount_eur=Decimal("42.02"),
+    ),
+    # C20 (links): two rows pointing to the same value of a linked column, and a value no row points
+    #   to
+    Row(
+        order_date=date(2026, 7, 9),
+        order_id="ORD-000000012",
+        line_number=2,
+        product_id="P00012",
+        quantity=1,
+        unit_price=Decimal("10.00"),
+        discount_amount=Decimal("0.00"),
+        tax_rate=Decimal("0.1900"),
+        rate=Decimal("1.00000000"),
+        gross_amount_eur=Decimal("10.00"),
+        net_amount_eur=Decimal("8.40"),
+    ),
+    # C20 (links): two rows pointing to the same value of a linked column, and a value no row points
+    #   to
+    Row(
+        order_date=date(2026, 7, 9),
+        order_id="ORD-000000012",
+        line_number=3,
+        product_id="P00012",
+        quantity=1,
+        unit_price=Decimal("10.00"),
+        discount_amount=Decimal("0.00"),
+        tax_rate=Decimal("0.1900"),
+        rate=Decimal("1.00000000"),
+        gross_amount_eur=Decimal("10.00"),
+        net_amount_eur=Decimal("8.40"),
+    ),
+]
+
+ORDERS_ROWS: list[Row] = [
+    # C1 (select_order_columns): One paid order with a session and a voucher; only the six selected
+    #   columns carry on.
+    Row(
+        order_date=date(2026, 7, 6),
+        export_date=date(2026, 7, 6),
+        order_id="ORD-000000001",
+        customer_id="C0000001",
+        session_id="7c1e9a04b2d64f58a3e0c97b15d2f86a",
+        order_ts=datetime(2026, 7, 6, 9, 41, 17),
+        order_status="paid",
+        updated_at=datetime(2026, 7, 6, 10, 0),
+        currency_code="EUR",
+        voucher_code="AUTUMN10",
+        payment_method="card",
+        shipping_country="DE",
+        rate_date=date(2026, 7, 6),
+        base_currency="EUR",
+        quote_currency="EUR",
+        rate=Decimal("1.00000000"),
+        shipping_fee_eur=Decimal("4.90"),
+    ),
+    # C4 (join_order_items_to_orders): Two items match order 1 on id and date; a third item of order
+    #   1 has another order_date and is dropped; order 2 has no items and is dropped.
+    Row(
+        order_date=date(2026, 7, 8),
+        export_date=date(2026, 7, 8),
+        order_id="ORD-000000002",
+        customer_id="C0000002",
+        session_id=None,
+        order_ts=datetime(2026, 7, 8, 8, 15),
+        order_status="placed",
+        updated_at=datetime(2026, 7, 8, 8, 20),
+        currency_code="EUR",
+        voucher_code=None,
+        payment_method="paypal",
+        shipping_country="DE",
+        rate_date=date(2026, 7, 8),
+        base_currency="EUR",
+        quote_currency="EUR",
+        rate=Decimal("1.00000000"),
+        shipping_fee_eur=Decimal("4.90"),
+    ),
+    # C6 (join_customer_version_to_order_data): Customer 1 has two versions, one ending and one
+    #   starting on the order date (only the second matches); order 3's customer has no version.
+    Row(
+        order_date=date(2026, 7, 8),
+        export_date=date(2026, 7, 8),
+        order_id="ORD-000000003",
+        customer_id="C0000003",
+        session_id=None,
+        order_ts=datetime(2026, 7, 8, 12, 0),
+        order_status="delivered",
+        updated_at=datetime(2026, 7, 8, 12, 30),
+        currency_code="EUR",
+        voucher_code=None,
+        payment_method="card",
+        shipping_country="DE",
+        rate_date=date(2026, 7, 8),
+        base_currency="EUR",
+        quote_currency="EUR",
+        rate=Decimal("1.00000000"),
+        shipping_fee_eur=Decimal("4.90"),
+    ),
+    # C13 (join_session_channel): Order 1 gets its session's landing channel (email); order 3 has no
+    #   session and order 4 has a session_id that no session row has, so both get null.
+    Row(
+        order_date=date(2026, 7, 8),
+        export_date=date(2026, 7, 8),
+        order_id="ORD-000000004",
+        customer_id="C0000004",
+        session_id="e40b6d2fa91c4387b5d0a6e2c8f71b39",
+        order_ts=datetime(2026, 7, 8, 13, 20),
+        order_status="shipped",
+        updated_at=datetime(2026, 7, 8, 13, 40),
+        currency_code="EUR",
+        voucher_code=None,
+        payment_method="card",
+        shipping_country="DE",
+        rate_date=date(2026, 7, 8),
+        base_currency="EUR",
+        quote_currency="EUR",
+        rate=Decimal("1.00000000"),
+        shipping_fee_eur=Decimal("4.90"),
+    ),
+    # C15 (create_mkt_channel): Order 1 keeps its session channel over its fallback (paid_social);
+    #   order 3 uses the fallback (email); order 4 has neither so direct; order 5's session exists
+    #   with a null channel and no fallback, so direct.
+    Row(
+        order_date=date(2026, 7, 8),
+        export_date=date(2026, 7, 8),
+        order_id="ORD-000000005",
+        customer_id="C0000005",
+        session_id="a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        order_ts=datetime(2026, 7, 8, 14, 5),
+        order_status="placed",
+        updated_at=datetime(2026, 7, 8, 14, 10),
+        currency_code="EUR",
+        voucher_code=None,
+        payment_method="card",
+        shipping_country="DE",
+        rate_date=date(2026, 7, 8),
+        base_currency="EUR",
+        quote_currency="EUR",
+        rate=Decimal("1.00000000"),
+        shipping_fee_eur=Decimal("4.90"),
+    ),
+    # C16 (create_date_key): An order on 2026-09-08 with single-digit month and day gives date_key
+    #   20260908.
+    Row(
+        order_date=date(2026, 9, 8),
+        export_date=date(2026, 9, 8),
+        order_id="ORD-000000006",
+        customer_id="C0000006",
+        session_id=None,
+        order_ts=datetime(2026, 9, 8, 7, 30),
+        order_status="paid",
+        updated_at=datetime(2026, 9, 8, 7, 45),
+        currency_code="EUR",
+        voucher_code=None,
+        payment_method="card",
+        shipping_country="DE",
+        rate_date=date(2026, 9, 8),
+        base_currency="EUR",
+        quote_currency="EUR",
+        rate=Decimal("1.00000000"),
+        shipping_fee_eur=Decimal("4.90"),
+    ),
+    # C17 (optional columns): every optional column empty
+    Row(
+        order_date=date(2026, 7, 8),
+        export_date=date(2026, 7, 8),
+        order_id="ORD-000000011",
+        customer_id="C0000011",
+        session_id=None,
+        order_ts=datetime(2026, 7, 8, 10, 0),
+        order_status="placed",
+        updated_at=datetime(2026, 7, 8, 10, 5),
+        currency_code="EUR",
+        voucher_code=None,
+        payment_method="card",
+        shipping_country="DE",
+        rate_date=date(2026, 7, 8),
+        base_currency="EUR",
+        quote_currency="EUR",
+        rate=Decimal("1.00000000"),
+        shipping_fee_eur=Decimal("4.90"),
+    ),
+    # C18 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        order_date=date(2026, 7, 9),
+        export_date=date(2026, 7, 9),
+        order_id="ORD-000000012",
+        customer_id="C0000012",
+        session_id=None,
+        order_ts=datetime(2026, 7, 9, 9, 0),
+        order_status="paid",
+        updated_at=datetime(2026, 7, 9, 9, 10),
+        currency_code="EUR",
+        voucher_code=None,
+        payment_method="card",
+        shipping_country="DE",
+        rate_date=date(2026, 7, 9),
+        base_currency="EUR",
+        quote_currency="EUR",
+        rate=Decimal("1.00000000"),
+        shipping_fee_eur=Decimal("4.90"),
+    ),
+    # C18 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        order_date=date(2026, 7, 10),
+        export_date=date(2026, 7, 10),
+        order_id="ORD-000000013",
+        customer_id="C0000013",
+        session_id=None,
+        order_ts=datetime(2026, 7, 10, 9, 0),
+        order_status="paid",
+        updated_at=datetime(2026, 7, 10, 9, 10),
+        currency_code="EUR",
+        voucher_code=None,
+        payment_method="card",
+        shipping_country="DE",
+        rate_date=date(2026, 7, 10),
+        base_currency="EUR",
+        quote_currency="EUR",
+        rate=Decimal("1.00000000"),
+        shipping_fee_eur=Decimal("4.90"),
+    ),
+    # C20 (links): two rows pointing to the same value of a linked column, and a value no row points
+    #   to
+    Row(
+        order_date=date(2026, 7, 9),
+        export_date=date(2026, 7, 9),
+        order_id="ORD-000000021",
+        customer_id="C0000021",
+        session_id=None,
+        order_ts=datetime(2026, 7, 9, 11, 0),
+        order_status="placed",
+        updated_at=datetime(2026, 7, 9, 11, 5),
+        currency_code="EUR",
+        voucher_code=None,
+        payment_method="card",
+        shipping_country="DE",
+        rate_date=date(2026, 7, 9),
+        base_currency="EUR",
+        quote_currency="EUR",
+        rate=Decimal("1.00000000"),
+        shipping_fee_eur=Decimal("4.90"),
+    ),
+]
+
+RETURNS_ROWS: list[Row] = [
+    # C2 (keep_latest_return_status): One return with two versions: requested and later refunded;
+    #   only the refunded version stays.
+    Row(
+        update_date=date(2026, 7, 7),
+        export_date=date(2026, 7, 7),
+        return_id="RET-00000001",
+        order_id="ORD-000000001",
+        line_number=1,
+        product_id="P00001",
+        requested_ts=datetime(2026, 7, 7, 9, 0),
+        quantity_returned=1,
+        return_reason="wrong_size",
+        return_status="requested",
+        updated_at=datetime(2026, 7, 7, 10, 0),
+        tax_rate=Decimal("0.1900"),
+        refund_amount_eur=None,
+        net_refund_eur=None,
+    ),
+    # C2 (keep_latest_return_status): One return with two versions: requested and later refunded;
+    #   only the refunded version stays.
+    Row(
+        update_date=date(2026, 7, 9),
+        export_date=date(2026, 7, 9),
+        return_id="RET-00000001",
+        order_id="ORD-000000001",
+        line_number=1,
+        product_id="P00001",
+        requested_ts=datetime(2026, 7, 7, 9, 0),
+        quantity_returned=1,
+        return_reason="wrong_size",
+        return_status="refunded",
+        updated_at=datetime(2026, 7, 9, 11, 30),
+        tax_rate=Decimal("0.1900"),
+        refund_amount_eur=Decimal("59.95"),
+        net_refund_eur=Decimal("50.38"),
+    ),
+    # C5 (aggregate_returns): Line 1 of order 1 has a refunded return (with the earlier one) and a
+    #   received return with null net refund; line 2 has one refunded return.
+    Row(
+        update_date=date(2026, 7, 9),
+        export_date=date(2026, 7, 9),
+        return_id="RET-00000002",
+        order_id="ORD-000000001",
+        line_number=1,
+        product_id="P00001",
+        requested_ts=datetime(2026, 7, 8, 15, 0),
+        quantity_returned=1,
+        return_reason="damaged",
+        return_status="received",
+        updated_at=datetime(2026, 7, 9, 9, 0),
+        tax_rate=Decimal("0.1900"),
+        refund_amount_eur=None,
+        net_refund_eur=None,
+    ),
+    # C5 (aggregate_returns): Line 1 of order 1 has a refunded return (with the earlier one) and a
+    #   received return with null net refund; line 2 has one refunded return.
+    Row(
+        update_date=date(2026, 7, 9),
+        export_date=date(2026, 7, 9),
+        return_id="RET-00000003",
+        order_id="ORD-000000001",
+        line_number=2,
+        product_id="P00002",
+        requested_ts=datetime(2026, 7, 8, 16, 0),
+        quantity_returned=1,
+        return_reason="changed_mind",
+        return_status="refunded",
+        updated_at=datetime(2026, 7, 9, 12, 0),
+        tax_rate=Decimal("0.1900"),
+        refund_amount_eur=Decimal("13.00"),
+        net_refund_eur=Decimal("10.92"),
+    ),
+    # C10 (join_aggregated_returns_to_order_data): A return for a line (line 9 of order 1) that is
+    #   not an order line is not added; lines with and without returns are all kept.
+    Row(
+        update_date=date(2026, 7, 9),
+        export_date=date(2026, 7, 9),
+        return_id="RET-00000004",
+        order_id="ORD-000000001",
+        line_number=9,
+        product_id="P00001",
+        requested_ts=datetime(2026, 7, 9, 13, 0),
+        quantity_returned=1,
+        return_reason="other",
+        return_status="requested",
+        updated_at=datetime(2026, 7, 9, 13, 0),
+        tax_rate=None,
+        refund_amount_eur=None,
+        net_refund_eur=None,
+    ),
+    # C11 (fill_missing_returns): Order 3 line 2 has a received return with null net refund
+    #   (quantity 1, refund 0.00); order 3 line 1 has no return and gets 0 and 0.00.
+    Row(
+        update_date=date(2026, 7, 10),
+        export_date=date(2026, 7, 10),
+        return_id="RET-00000005",
+        order_id="ORD-000000003",
+        line_number=2,
+        product_id="P00002",
+        requested_ts=datetime(2026, 7, 9, 10, 0),
+        quantity_returned=1,
+        return_reason="not_as_described",
+        return_status="received",
+        updated_at=datetime(2026, 7, 10, 8, 0),
+        tax_rate=Decimal("0.1900"),
+        refund_amount_eur=None,
+        net_refund_eur=None,
+    ),
+    # C12 (create_net_revenue_after_returns): Line 4 of order 1 is fully refunded (20.00), so net
+    #   revenue is 0.00; line 1 gives 100.76 - 50.38 and unreturned lines keep their net amount.
+    Row(
+        update_date=date(2026, 7, 10),
+        export_date=date(2026, 7, 10),
+        return_id="RET-00000006",
+        order_id="ORD-000000001",
+        line_number=4,
+        product_id="P00004",
+        requested_ts=datetime(2026, 7, 8, 9, 0),
+        quantity_returned=1,
+        return_reason="damaged",
+        return_status="refunded",
+        updated_at=datetime(2026, 7, 10, 9, 0),
+        tax_rate=Decimal("0.1900"),
+        refund_amount_eur=Decimal("23.80"),
+        net_refund_eur=Decimal("20.00"),
+    ),
+    # C17 (optional columns): every optional column empty
+    Row(
+        update_date=date(2026, 7, 9),
+        export_date=date(2026, 7, 9),
+        return_id="RET-00000011",
+        order_id="ORD-000000011",
+        line_number=1,
+        product_id="P00011",
+        requested_ts=datetime(2026, 7, 9, 9, 0),
+        quantity_returned=1,
+        return_reason="other",
+        return_status="requested",
+        updated_at=datetime(2026, 7, 9, 9, 0),
+        tax_rate=None,
+        refund_amount_eur=None,
+        net_refund_eur=None,
+    ),
+    # C18 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        update_date=date(2026, 7, 11),
+        export_date=date(2026, 7, 11),
+        return_id="RET-00000012",
+        order_id="ORD-000000012",
+        line_number=1,
+        product_id="P00012",
+        requested_ts=datetime(2026, 7, 10, 12, 0),
+        quantity_returned=1,
+        return_reason="changed_mind",
+        return_status="refunded",
+        updated_at=datetime(2026, 7, 11, 9, 0),
+        tax_rate=Decimal("0.1900"),
+        refund_amount_eur=Decimal("10.00"),
+        net_refund_eur=Decimal("8.40"),
+    ),
+    # C18 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        update_date=date(2026, 7, 12),
+        export_date=date(2026, 7, 12),
+        return_id="RET-00000013",
+        order_id="ORD-000000013",
+        line_number=1,
+        product_id="P00012",
+        requested_ts=datetime(2026, 7, 11, 12, 0),
+        quantity_returned=1,
+        return_reason="wrong_size",
+        return_status="refunded",
+        updated_at=datetime(2026, 7, 12, 9, 0),
+        tax_rate=Decimal("0.1900"),
+        refund_amount_eur=Decimal("10.00"),
+        net_refund_eur=Decimal("8.40"),
+    ),
+    # C19 (shared key): two rows with the same values in the output's key
+    Row(
+        update_date=date(2026, 7, 11),
+        export_date=date(2026, 7, 11),
+        return_id="RET-00000014",
+        order_id="ORD-000000012",
+        line_number=1,
+        product_id="P00012",
+        requested_ts=datetime(2026, 7, 10, 14, 0),
+        quantity_returned=1,
+        return_reason="damaged",
+        return_status="refunded",
+        updated_at=datetime(2026, 7, 11, 10, 0),
+        tax_rate=Decimal("0.1900"),
+        refund_amount_eur=Decimal("10.00"),
+        net_refund_eur=Decimal("8.40"),
+    ),
+    # C19 (shared key): two rows with the same values in the output's key
+    Row(
+        update_date=date(2026, 7, 11),
+        export_date=date(2026, 7, 11),
+        return_id="RET-00000015",
+        order_id="ORD-000000012",
+        line_number=1,
+        product_id="P00012",
+        requested_ts=datetime(2026, 7, 10, 15, 0),
+        quantity_returned=1,
+        return_reason="other",
+        return_status="refunded",
+        updated_at=datetime(2026, 7, 11, 11, 0),
+        tax_rate=Decimal("0.1900"),
+        refund_amount_eur=Decimal("10.00"),
+        net_refund_eur=Decimal("8.40"),
+    ),
+    # C20 (links): two rows pointing to the same value of a linked column, and a value no row points
+    #   to
+    Row(
+        update_date=date(2026, 7, 12),
+        export_date=date(2026, 7, 12),
+        return_id="RET-00000016",
+        order_id="ORD-000000013",
+        line_number=1,
+        product_id="P00012",
+        requested_ts=datetime(2026, 7, 11, 13, 0),
+        quantity_returned=1,
+        return_reason="changed_mind",
+        return_status="refunded",
+        updated_at=datetime(2026, 7, 12, 10, 0),
+        tax_rate=Decimal("0.1900"),
+        refund_amount_eur=Decimal("10.00"),
+        net_refund_eur=Decimal("8.40"),
+    ),
+    # C20 (links): two rows pointing to the same value of a linked column, and a value no row points
+    #   to
+    Row(
+        update_date=date(2026, 7, 12),
+        export_date=date(2026, 7, 12),
+        return_id="RET-00000017",
+        order_id="ORD-000000013",
+        line_number=1,
+        product_id="P00012",
+        requested_ts=datetime(2026, 7, 11, 14, 0),
+        quantity_returned=1,
+        return_reason="other",
+        return_status="refunded",
+        updated_at=datetime(2026, 7, 12, 11, 0),
+        tax_rate=Decimal("0.1900"),
+        refund_amount_eur=Decimal("10.00"),
+        net_refund_eur=Decimal("8.40"),
+    ),
+]
+
+SESSIONS_ROWS: list[Row] = [
+    # C3 (keep_session_landing_row): One session with two rows on different days; the earlier
+    #   first_event_time (email) is kept.
+    Row(
+        session_id="7c1e9a04b2d64f58a3e0c97b15d2f86a",
+        event_date=date(2026, 7, 6),
+        first_event_time=datetime(2026, 7, 6, 8, 50),
+        last_event_time=datetime(2026, 7, 6, 9, 41),
+        first_mkt_channel="email",
+        customer_id="C0000001",
+        last_event_type="purchase",
+        order_id="ORD-000000001",
+    ),
+    # C3 (keep_session_landing_row): One session with two rows on different days; the earlier
+    #   first_event_time (email) is kept.
+    Row(
+        session_id="7c1e9a04b2d64f58a3e0c97b15d2f86a",
+        event_date=date(2026, 7, 7),
+        first_event_time=datetime(2026, 7, 7, 0, 10),
+        last_event_time=datetime(2026, 7, 7, 0, 20),
+        first_mkt_channel="paid_search",
+        customer_id="C0000001",
+        last_event_type="page_view",
+        order_id=None,
+    ),
+    # C14 (join_sessions_for_fallback_channel): Customer 3 (order 3, 2026-07-08 12:00) has sessions:
+    #   two tied at the latest in-window time (highest session_id, email, wins), a later direct one,
+    #   and one exactly at order_ts (excluded). Customer 1 has a later non-direct in-window session;
+    #   customers 4 have none.
+    Row(
+        session_id="b3f0c1d2e4a5968778695a4b3c2d1e0f",
+        event_date=date(2026, 7, 3),
+        first_event_time=datetime(2026, 7, 3, 15, 30),
+        last_event_time=datetime(2026, 7, 3, 15, 45),
+        first_mkt_channel="referral",
+        customer_id="C0000003",
+        last_event_type="product_view",
+        order_id=None,
+    ),
+    # C14 (join_sessions_for_fallback_channel): Customer 3 (order 3, 2026-07-08 12:00) has sessions:
+    #   two tied at the latest in-window time (highest session_id, email, wins), a later direct one,
+    #   and one exactly at order_ts (excluded). Customer 1 has a later non-direct in-window session;
+    #   customers 4 have none.
+    Row(
+        session_id="f9e8d7c6b5a4938271605f4e3d2c1b0a",
+        event_date=date(2026, 7, 3),
+        first_event_time=datetime(2026, 7, 3, 15, 30),
+        last_event_time=datetime(2026, 7, 3, 15, 50),
+        first_mkt_channel="email",
+        customer_id="C0000003",
+        last_event_type="add_to_cart",
+        order_id=None,
+    ),
+    # C14 (join_sessions_for_fallback_channel): Customer 3 (order 3, 2026-07-08 12:00) has sessions:
+    #   two tied at the latest in-window time (highest session_id, email, wins), a later direct one,
+    #   and one exactly at order_ts (excluded). Customer 1 has a later non-direct in-window session;
+    #   customers 4 have none.
+    Row(
+        session_id="0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+        event_date=date(2026, 7, 7),
+        first_event_time=datetime(2026, 7, 7, 9, 0),
+        last_event_time=datetime(2026, 7, 7, 9, 10),
+        first_mkt_channel="direct",
+        customer_id="C0000003",
+        last_event_type="page_view",
+        order_id=None,
+    ),
+    # C14 (join_sessions_for_fallback_channel): Customer 3 (order 3, 2026-07-08 12:00) has sessions:
+    #   two tied at the latest in-window time (highest session_id, email, wins), a later direct one,
+    #   and one exactly at order_ts (excluded). Customer 1 has a later non-direct in-window session;
+    #   customers 4 have none.
+    Row(
+        session_id="d5e6f708192a3b4c5d6e7f8091a2b3c4",
+        event_date=date(2026, 7, 8),
+        first_event_time=datetime(2026, 7, 8, 12, 0),
+        last_event_time=datetime(2026, 7, 8, 12, 10),
+        first_mkt_channel="affiliate",
+        customer_id="C0000003",
+        last_event_type="page_view",
+        order_id=None,
+    ),
+    # C14 (join_sessions_for_fallback_channel): Customer 3 (order 3, 2026-07-08 12:00) has sessions:
+    #   two tied at the latest in-window time (highest session_id, email, wins), a later direct one,
+    #   and one exactly at order_ts (excluded). Customer 1 has a later non-direct in-window session;
+    #   customers 4 have none.
+    Row(
+        session_id="1f2e3d4c5b6a79881706f5e4d3c2b1a0",
+        event_date=date(2026, 7, 6),
+        first_event_time=datetime(2026, 7, 6, 9, 30),
+        last_event_time=datetime(2026, 7, 6, 9, 35),
+        first_mkt_channel="paid_social",
+        customer_id="C0000001",
+        last_event_type="product_view",
+        order_id=None,
+    ),
+    # C15 (create_mkt_channel): Order 1 keeps its session channel over its fallback (paid_social);
+    #   order 3 uses the fallback (email); order 4 has neither so direct; order 5's session exists
+    #   with a null channel and no fallback, so direct.
+    Row(
+        session_id="a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        event_date=date(2026, 7, 8),
+        first_event_time=datetime(2026, 7, 8, 14, 0),
+        last_event_time=datetime(2026, 7, 8, 14, 5),
+        first_mkt_channel=None,
+        customer_id=None,
+        last_event_type="purchase",
+        order_id="ORD-000000005",
+    ),
+    # C17 (optional columns): every optional column empty
+    Row(
+        session_id="11112222333344445555666677778888",
+        event_date=date(2026, 7, 8),
+        first_event_time=datetime(2026, 7, 8, 9, 0),
+        last_event_time=None,
+        first_mkt_channel=None,
+        customer_id=None,
+        last_event_type="page_view",
+        order_id=None,
+    ),
+    # C18 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        session_id="22223333444455556666777788889999",
+        event_date=date(2026, 7, 9),
+        first_event_time=datetime(2026, 7, 9, 8, 0),
+        last_event_time=datetime(2026, 7, 9, 8, 10),
+        first_mkt_channel="organic_search",
+        customer_id=None,
+        last_event_type="page_view",
+        order_id=None,
+    ),
+    # C18 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        session_id="33334444555566667777888899990000",
+        event_date=date(2026, 7, 10),
+        first_event_time=datetime(2026, 7, 10, 8, 0),
+        last_event_time=datetime(2026, 7, 10, 8, 10),
+        first_mkt_channel="direct",
+        customer_id=None,
+        last_event_type="page_view",
+        order_id=None,
+    ),
+    # C20 (links): two rows pointing to the same value of a linked column, and a value no row points
+    #   to
+    Row(
+        session_id="44445555666677778888999900001111",
+        event_date=date(2026, 7, 9),
+        first_event_time=datetime(2026, 7, 9, 7, 0),
+        last_event_time=datetime(2026, 7, 9, 7, 30),
+        first_mkt_channel="email",
+        customer_id=None,
+        last_event_type="purchase",
+        order_id="ORD-000000012",
+    ),
+    # C20 (links): two rows pointing to the same value of a linked column, and a value no row points
+    #   to
+    Row(
+        session_id="55556666777788889999000011112222",
+        event_date=date(2026, 7, 9),
+        first_event_time=datetime(2026, 7, 9, 8, 30),
+        last_event_time=datetime(2026, 7, 9, 8, 45),
+        first_mkt_channel="referral",
+        customer_id=None,
+        last_event_type="purchase",
+        order_id="ORD-000000012",
+    ),
+]

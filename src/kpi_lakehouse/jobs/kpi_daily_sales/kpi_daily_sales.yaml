@@ -6,6 +6,9 @@
 job:
   name: kpi_daily_sales
   description: Daily KPI summary reporting order and revenue data.
+  # The review of this job's test data: null until you review it, then the line that
+  # `make review JOB=kpi_daily_sales` prints. No tool writes it.
+  review: "3ef9d78b1c6b"
   glue:
     worker_type: G.1X
     number_of_workers: 2
@@ -23,7 +26,7 @@ job:
   transformations:
     - name: aggregate daily totals
       description: >
-        Group by order_date, and aggregate as follows: orders is the distinct count of order_id whose order_status is not "cancelled"; cancelled_orders is the distinct count of order_id whose order_status is "cancelled". Over lines whose order_status != "cancelled": units is the sum of quantity; gmv_eur is the sum of gross_amount_eur, net_sales_eur is the sum of net_amount_eur; net_revenue_eur is the sum of net_revenue_eur; gross_margin_eur = sum of gross_margin_eur.
+        Group by order_date, and aggregate as follows: orders is the distinct count of order_id where order_status != "cancelled"; cancelled_orders is the distinct count of order_id where order_status = "cancelled". Over lines where order_status != "cancelled", sum quantity as units, gross_amount_eur as gmv_eur, net_amount_eur as net_sales_eur, net_revenue_eur as net_revenue_eur and gross_margin_eur as gross_margin_eur. On a day with no such lines, these five sums are 0.
       inputs: [fact_order_line]
       output:
         grain_change: true

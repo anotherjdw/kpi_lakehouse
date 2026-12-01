@@ -20,16 +20,15 @@ from kpi_lakehouse.jobs.customers import (
     customers as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.customers import expected, inputs
 from tests.helpers import (
     SourceFixture,
     column_types,
     create_catalog_table,
     fixture_dates,
-    inputs_message,
     processing_dates,
     registered_partitions,
-    review_message,
     row_key,
     rows_to_df,
     write_sources,
@@ -67,11 +66,7 @@ def test_run_end_to_end(
     spark: SparkSession, test_dir: Path, monkeypatch: pytest.MonkeyPatch, output_table: str
 ) -> None:
     """run() writes exactly the job's reviewed output rows and registers them in the table."""
-    assert inputs.INPUTS_FILLED, inputs_message("customers")
-    assert expected.REMOVE_DELETED_CUSTOMER_RECORDS_REVIEWED, review_message(
-        "customers",
-        "REMOVE_DELETED_CUSTOMER_RECORDS",
-    )
+    assert review.is_reviewed("customers"), review.state("customers")
     dates = processing_dates(SOURCES)
     output_path = str(test_dir / "output")
     argv = [

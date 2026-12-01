@@ -20,10 +20,10 @@ from kpi_lakehouse.jobs.kpi_return_rate import (
     kpi_return_rate_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.kpi_return_rate import expected, inputs
 from tests.helpers import (
     column_types,
-    review_message,
     row_key,
     rows_to_df,
 )
@@ -179,12 +179,7 @@ CREATE_RETURN_RATE_COLUMN_SCHEMA = StructType(
 
 def test_select_category_level(spark: SparkSession) -> None:
     """select_category_level returns exactly its reviewed expected rows."""
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert expected.SELECT_CATEGORY_LEVEL_REVIEWED, review_message(
-        "kpi_return_rate",
-        "SELECT_CATEGORY_LEVEL",
-    )
+    assert review.is_reviewed("kpi_return_rate"), review.state("kpi_return_rate")
     df_actual = job.select_category_level(
         rows_to_df(spark, inputs.DIM_PRODUCT_ROWS, schema_definitions.dim_product_schema),
     )
@@ -202,12 +197,7 @@ def test_select_category_level(spark: SparkSession) -> None:
 
 def test_join_category_data_to_fact_order_line(spark: SparkSession) -> None:
     """join_category_data_to_fact_order_line returns exactly its reviewed expected rows."""
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert expected.JOIN_CATEGORY_DATA_TO_FACT_ORDER_LINE_REVIEWED, review_message(
-        "kpi_return_rate",
-        "JOIN_CATEGORY_DATA_TO_FACT_ORDER_LINE",
-    )
+    assert review.is_reviewed("kpi_return_rate"), review.state("kpi_return_rate")
     df_actual = job.join_category_data_to_fact_order_line(
         rows_to_df(spark, expected.SELECT_CATEGORY_LEVEL_ROWS, SELECT_CATEGORY_LEVEL_SCHEMA),
         rows_to_df(spark, inputs.FACT_ORDER_LINE_ROWS, schema_definitions.fact_order_line_schema),
@@ -226,12 +216,7 @@ def test_join_category_data_to_fact_order_line(spark: SparkSession) -> None:
 
 def test_filter_completed_orders(spark: SparkSession) -> None:
     """filter_completed_orders returns exactly its reviewed expected rows."""
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert expected.FILTER_COMPLETED_ORDERS_REVIEWED, review_message(
-        "kpi_return_rate",
-        "FILTER_COMPLETED_ORDERS",
-    )
+    assert review.is_reviewed("kpi_return_rate"), review.state("kpi_return_rate")
     df_actual = job.filter_completed_orders(
         rows_to_df(
             spark,
@@ -253,12 +238,7 @@ def test_filter_completed_orders(spark: SparkSession) -> None:
 
 def test_create_month_column(spark: SparkSession) -> None:
     """create_month_column returns exactly its reviewed expected rows."""
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert expected.CREATE_MONTH_COLUMN_REVIEWED, review_message(
-        "kpi_return_rate",
-        "CREATE_MONTH_COLUMN",
-    )
+    assert review.is_reviewed("kpi_return_rate"), review.state("kpi_return_rate")
     df_actual = job.create_month_column(
         rows_to_df(spark, expected.FILTER_COMPLETED_ORDERS_ROWS, FILTER_COMPLETED_ORDERS_SCHEMA),
     )
@@ -272,12 +252,7 @@ def test_create_month_column(spark: SparkSession) -> None:
 
 def test_filter_complete_months(spark: SparkSession) -> None:
     """filter_complete_months returns exactly its reviewed expected rows."""
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert expected.FILTER_COMPLETE_MONTHS_REVIEWED, review_message(
-        "kpi_return_rate",
-        "FILTER_COMPLETE_MONTHS",
-    )
+    assert review.is_reviewed("kpi_return_rate"), review.state("kpi_return_rate")
     df_actual = job.filter_complete_months(
         rows_to_df(spark, expected.CREATE_MONTH_COLUMN_ROWS, CREATE_MONTH_COLUMN_SCHEMA),
     )
@@ -295,12 +270,7 @@ def test_filter_complete_months(spark: SparkSession) -> None:
 
 def test_aggregate_monthly_returns(spark: SparkSession) -> None:
     """aggregate_monthly_returns returns exactly its reviewed expected rows."""
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert expected.AGGREGATE_MONTHLY_RETURNS_REVIEWED, review_message(
-        "kpi_return_rate",
-        "AGGREGATE_MONTHLY_RETURNS",
-    )
+    assert review.is_reviewed("kpi_return_rate"), review.state("kpi_return_rate")
     df_actual = job.aggregate_monthly_returns(
         rows_to_df(spark, expected.FILTER_COMPLETE_MONTHS_ROWS, FILTER_COMPLETE_MONTHS_SCHEMA),
     )
@@ -318,12 +288,7 @@ def test_aggregate_monthly_returns(spark: SparkSession) -> None:
 
 def test_create_return_rate_column(spark: SparkSession) -> None:
     """create_return_rate_column returns exactly its reviewed expected rows."""
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert expected.CREATE_RETURN_RATE_COLUMN_REVIEWED, review_message(
-        "kpi_return_rate",
-        "CREATE_RETURN_RATE_COLUMN",
-    )
+    assert review.is_reviewed("kpi_return_rate"), review.state("kpi_return_rate")
     df_actual = job.create_return_rate_column(
         rows_to_df(
             spark,
@@ -345,12 +310,7 @@ def test_create_return_rate_column(spark: SparkSession) -> None:
 
 def test_create_is_final_column(spark: SparkSession) -> None:
     """create_is_final_column returns exactly its reviewed expected rows."""
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert expected.CREATE_IS_FINAL_COLUMN_REVIEWED, review_message(
-        "kpi_return_rate",
-        "CREATE_IS_FINAL_COLUMN",
-    )
+    assert review.is_reviewed("kpi_return_rate"), review.state("kpi_return_rate")
     df_actual = job.create_is_final_column(
         rows_to_df(
             spark,

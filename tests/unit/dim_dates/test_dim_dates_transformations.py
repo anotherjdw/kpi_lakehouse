@@ -18,11 +18,10 @@ from kpi_lakehouse.jobs.dim_dates import (
     dim_dates_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.dim_dates import expected, inputs
 from tests.helpers import (
     column_types,
-    inputs_message,
-    review_message,
     row_key,
     rows_to_df,
 )
@@ -116,8 +115,7 @@ CREATE_MONTH_START_COLUMN_SCHEMA = StructType(
 
 def test_create_date_key(spark: SparkSession) -> None:
     """create_date_key returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("dim_dates")
-    assert expected.CREATE_DATE_KEY_REVIEWED, review_message("dim_dates", "CREATE_DATE_KEY")
+    assert review.is_reviewed("dim_dates"), review.state("dim_dates")
     df_actual = job.create_date_key(
         rows_to_df(spark, inputs.DATES_ROWS, schema_definitions.dates_schema),
     )
@@ -131,8 +129,7 @@ def test_create_date_key(spark: SparkSession) -> None:
 
 def test_create_year_column(spark: SparkSession) -> None:
     """create_year_column returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("dim_dates")
-    assert expected.CREATE_YEAR_COLUMN_REVIEWED, review_message("dim_dates", "CREATE_YEAR_COLUMN")
+    assert review.is_reviewed("dim_dates"), review.state("dim_dates")
     df_actual = job.create_year_column(
         rows_to_df(spark, expected.CREATE_DATE_KEY_ROWS, CREATE_DATE_KEY_SCHEMA),
     )
@@ -146,11 +143,7 @@ def test_create_year_column(spark: SparkSession) -> None:
 
 def test_create_quarter_column(spark: SparkSession) -> None:
     """create_quarter_column returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("dim_dates")
-    assert expected.CREATE_QUARTER_COLUMN_REVIEWED, review_message(
-        "dim_dates",
-        "CREATE_QUARTER_COLUMN",
-    )
+    assert review.is_reviewed("dim_dates"), review.state("dim_dates")
     df_actual = job.create_quarter_column(
         rows_to_df(spark, expected.CREATE_YEAR_COLUMN_ROWS, CREATE_YEAR_COLUMN_SCHEMA),
     )
@@ -168,8 +161,7 @@ def test_create_quarter_column(spark: SparkSession) -> None:
 
 def test_create_month_column(spark: SparkSession) -> None:
     """create_month_column returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("dim_dates")
-    assert expected.CREATE_MONTH_COLUMN_REVIEWED, review_message("dim_dates", "CREATE_MONTH_COLUMN")
+    assert review.is_reviewed("dim_dates"), review.state("dim_dates")
     df_actual = job.create_month_column(
         rows_to_df(spark, expected.CREATE_QUARTER_COLUMN_ROWS, CREATE_QUARTER_COLUMN_SCHEMA),
     )
@@ -183,11 +175,7 @@ def test_create_month_column(spark: SparkSession) -> None:
 
 def test_create_iso_week_column(spark: SparkSession) -> None:
     """create_iso_week_column returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("dim_dates")
-    assert expected.CREATE_ISO_WEEK_COLUMN_REVIEWED, review_message(
-        "dim_dates",
-        "CREATE_ISO_WEEK_COLUMN",
-    )
+    assert review.is_reviewed("dim_dates"), review.state("dim_dates")
     df_actual = job.create_iso_week_column(
         rows_to_df(spark, expected.CREATE_MONTH_COLUMN_ROWS, CREATE_MONTH_COLUMN_SCHEMA),
     )
@@ -205,11 +193,7 @@ def test_create_iso_week_column(spark: SparkSession) -> None:
 
 def test_create_weekday_column(spark: SparkSession) -> None:
     """create_weekday_column returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("dim_dates")
-    assert expected.CREATE_WEEKDAY_COLUMN_REVIEWED, review_message(
-        "dim_dates",
-        "CREATE_WEEKDAY_COLUMN",
-    )
+    assert review.is_reviewed("dim_dates"), review.state("dim_dates")
     df_actual = job.create_weekday_column(
         rows_to_df(spark, expected.CREATE_ISO_WEEK_COLUMN_ROWS, CREATE_ISO_WEEK_COLUMN_SCHEMA),
     )
@@ -227,8 +211,7 @@ def test_create_weekday_column(spark: SparkSession) -> None:
 
 def test_create_weekend_flag(spark: SparkSession) -> None:
     """create_weekend_flag returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("dim_dates")
-    assert expected.CREATE_WEEKEND_FLAG_REVIEWED, review_message("dim_dates", "CREATE_WEEKEND_FLAG")
+    assert review.is_reviewed("dim_dates"), review.state("dim_dates")
     df_actual = job.create_weekend_flag(
         rows_to_df(spark, expected.CREATE_WEEKDAY_COLUMN_ROWS, CREATE_WEEKDAY_COLUMN_SCHEMA),
     )
@@ -242,11 +225,7 @@ def test_create_weekend_flag(spark: SparkSession) -> None:
 
 def test_create_month_start_column(spark: SparkSession) -> None:
     """create_month_start_column returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("dim_dates")
-    assert expected.CREATE_MONTH_START_COLUMN_REVIEWED, review_message(
-        "dim_dates",
-        "CREATE_MONTH_START_COLUMN",
-    )
+    assert review.is_reviewed("dim_dates"), review.state("dim_dates")
     df_actual = job.create_month_start_column(
         rows_to_df(spark, expected.CREATE_WEEKEND_FLAG_ROWS, CREATE_WEEKEND_FLAG_SCHEMA),
     )
@@ -264,11 +243,7 @@ def test_create_month_start_column(spark: SparkSession) -> None:
 
 def test_create_month_end_column(spark: SparkSession) -> None:
     """create_month_end_column returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("dim_dates")
-    assert expected.CREATE_MONTH_END_COLUMN_REVIEWED, review_message(
-        "dim_dates",
-        "CREATE_MONTH_END_COLUMN",
-    )
+    assert review.is_reviewed("dim_dates"), review.state("dim_dates")
     df_actual = job.create_month_end_column(
         rows_to_df(
             spark,

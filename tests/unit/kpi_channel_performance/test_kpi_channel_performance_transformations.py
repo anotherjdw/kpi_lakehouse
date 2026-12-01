@@ -21,10 +21,10 @@ from kpi_lakehouse.jobs.kpi_channel_performance import (
     kpi_channel_performance_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.kpi_channel_performance import expected, inputs
 from tests.helpers import (
     column_types,
-    review_message,
     row_key,
     rows_to_df,
 )
@@ -134,19 +134,7 @@ CREATE_CONVERSION_RATE_SCHEMA = StructType(
 
 def test_aggregate_sessions(spark: SparkSession) -> None:
     """aggregate_sessions returns exactly its reviewed expected rows."""
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert inputs.RENAME_MARKETING_CHANNEL_REVIEWED, review_message(
-        "fact_session",
-        "RENAME_MARKETING_CHANNEL",
-    )
-    assert inputs.CONVERT_SPEND_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "marketing_spend",
-        "CONVERT_SPEND_AMOUNT_TO_EUROS",
-    )
-    assert expected.AGGREGATE_SESSIONS_REVIEWED, review_message(
-        "kpi_channel_performance",
-        "AGGREGATE_SESSIONS",
-    )
+    assert review.is_reviewed("kpi_channel_performance"), review.state("kpi_channel_performance")
     df_actual = job.aggregate_sessions(
         rows_to_df(spark, inputs.FACT_SESSION_ROWS, schema_definitions.fact_session_schema),
     )
@@ -160,19 +148,7 @@ def test_aggregate_sessions(spark: SparkSession) -> None:
 
 def test_filter_completed_orders(spark: SparkSession) -> None:
     """filter_completed_orders returns exactly its reviewed expected rows."""
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert inputs.RENAME_MARKETING_CHANNEL_REVIEWED, review_message(
-        "fact_session",
-        "RENAME_MARKETING_CHANNEL",
-    )
-    assert inputs.CONVERT_SPEND_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "marketing_spend",
-        "CONVERT_SPEND_AMOUNT_TO_EUROS",
-    )
-    assert expected.FILTER_COMPLETED_ORDERS_REVIEWED, review_message(
-        "kpi_channel_performance",
-        "FILTER_COMPLETED_ORDERS",
-    )
+    assert review.is_reviewed("kpi_channel_performance"), review.state("kpi_channel_performance")
     df_actual = job.filter_completed_orders(
         rows_to_df(spark, inputs.FACT_ORDER_LINE_ROWS, schema_definitions.fact_order_line_schema),
     )
@@ -190,19 +166,7 @@ def test_filter_completed_orders(spark: SparkSession) -> None:
 
 def test_aggregate_marketing_spend(spark: SparkSession) -> None:
     """aggregate_marketing_spend returns exactly its reviewed expected rows."""
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert inputs.RENAME_MARKETING_CHANNEL_REVIEWED, review_message(
-        "fact_session",
-        "RENAME_MARKETING_CHANNEL",
-    )
-    assert inputs.CONVERT_SPEND_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "marketing_spend",
-        "CONVERT_SPEND_AMOUNT_TO_EUROS",
-    )
-    assert expected.AGGREGATE_MARKETING_SPEND_REVIEWED, review_message(
-        "kpi_channel_performance",
-        "AGGREGATE_MARKETING_SPEND",
-    )
+    assert review.is_reviewed("kpi_channel_performance"), review.state("kpi_channel_performance")
     df_actual = job.aggregate_marketing_spend(
         rows_to_df(spark, inputs.MARKETING_SPEND_ROWS, schema_definitions.marketing_spend_schema),
     )
@@ -220,19 +184,7 @@ def test_aggregate_marketing_spend(spark: SparkSession) -> None:
 
 def test_aggregate_attributed_revenue(spark: SparkSession) -> None:
     """aggregate_attributed_revenue returns exactly its reviewed expected rows."""
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert inputs.RENAME_MARKETING_CHANNEL_REVIEWED, review_message(
-        "fact_session",
-        "RENAME_MARKETING_CHANNEL",
-    )
-    assert inputs.CONVERT_SPEND_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "marketing_spend",
-        "CONVERT_SPEND_AMOUNT_TO_EUROS",
-    )
-    assert expected.AGGREGATE_ATTRIBUTED_REVENUE_REVIEWED, review_message(
-        "kpi_channel_performance",
-        "AGGREGATE_ATTRIBUTED_REVENUE",
-    )
+    assert review.is_reviewed("kpi_channel_performance"), review.state("kpi_channel_performance")
     df_actual = job.aggregate_attributed_revenue(
         rows_to_df(spark, expected.FILTER_COMPLETED_ORDERS_ROWS, FILTER_COMPLETED_ORDERS_SCHEMA),
     )
@@ -250,19 +202,7 @@ def test_aggregate_attributed_revenue(spark: SparkSession) -> None:
 
 def test_combine_channel_metrics(spark: SparkSession) -> None:
     """combine_channel_metrics returns exactly its reviewed expected rows."""
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert inputs.RENAME_MARKETING_CHANNEL_REVIEWED, review_message(
-        "fact_session",
-        "RENAME_MARKETING_CHANNEL",
-    )
-    assert inputs.CONVERT_SPEND_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "marketing_spend",
-        "CONVERT_SPEND_AMOUNT_TO_EUROS",
-    )
-    assert expected.COMBINE_CHANNEL_METRICS_REVIEWED, review_message(
-        "kpi_channel_performance",
-        "COMBINE_CHANNEL_METRICS",
-    )
+    assert review.is_reviewed("kpi_channel_performance"), review.state("kpi_channel_performance")
     df_actual = job.combine_channel_metrics(
         rows_to_df(spark, expected.AGGREGATE_SESSIONS_ROWS, AGGREGATE_SESSIONS_SCHEMA),
         rows_to_df(
@@ -290,19 +230,7 @@ def test_combine_channel_metrics(spark: SparkSession) -> None:
 
 def test_fill_missing_metrics(spark: SparkSession) -> None:
     """fill_missing_metrics returns exactly its reviewed expected rows."""
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert inputs.RENAME_MARKETING_CHANNEL_REVIEWED, review_message(
-        "fact_session",
-        "RENAME_MARKETING_CHANNEL",
-    )
-    assert inputs.CONVERT_SPEND_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "marketing_spend",
-        "CONVERT_SPEND_AMOUNT_TO_EUROS",
-    )
-    assert expected.FILL_MISSING_METRICS_REVIEWED, review_message(
-        "kpi_channel_performance",
-        "FILL_MISSING_METRICS",
-    )
+    assert review.is_reviewed("kpi_channel_performance"), review.state("kpi_channel_performance")
     df_actual = job.fill_missing_metrics(
         rows_to_df(spark, expected.COMBINE_CHANNEL_METRICS_ROWS, COMBINE_CHANNEL_METRICS_SCHEMA),
     )
@@ -316,19 +244,7 @@ def test_fill_missing_metrics(spark: SparkSession) -> None:
 
 def test_create_date_key(spark: SparkSession) -> None:
     """create_date_key returns exactly its reviewed expected rows."""
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert inputs.RENAME_MARKETING_CHANNEL_REVIEWED, review_message(
-        "fact_session",
-        "RENAME_MARKETING_CHANNEL",
-    )
-    assert inputs.CONVERT_SPEND_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "marketing_spend",
-        "CONVERT_SPEND_AMOUNT_TO_EUROS",
-    )
-    assert expected.CREATE_DATE_KEY_REVIEWED, review_message(
-        "kpi_channel_performance",
-        "CREATE_DATE_KEY",
-    )
+    assert review.is_reviewed("kpi_channel_performance"), review.state("kpi_channel_performance")
     df_actual = job.create_date_key(
         rows_to_df(spark, expected.FILL_MISSING_METRICS_ROWS, FILL_MISSING_METRICS_SCHEMA),
     )
@@ -342,19 +258,7 @@ def test_create_date_key(spark: SparkSession) -> None:
 
 def test_create_conversion_rate(spark: SparkSession) -> None:
     """create_conversion_rate returns exactly its reviewed expected rows."""
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert inputs.RENAME_MARKETING_CHANNEL_REVIEWED, review_message(
-        "fact_session",
-        "RENAME_MARKETING_CHANNEL",
-    )
-    assert inputs.CONVERT_SPEND_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "marketing_spend",
-        "CONVERT_SPEND_AMOUNT_TO_EUROS",
-    )
-    assert expected.CREATE_CONVERSION_RATE_REVIEWED, review_message(
-        "kpi_channel_performance",
-        "CREATE_CONVERSION_RATE",
-    )
+    assert review.is_reviewed("kpi_channel_performance"), review.state("kpi_channel_performance")
     df_actual = job.create_conversion_rate(
         rows_to_df(spark, expected.CREATE_DATE_KEY_ROWS, CREATE_DATE_KEY_SCHEMA),
     )
@@ -372,19 +276,7 @@ def test_create_conversion_rate(spark: SparkSession) -> None:
 
 def test_create_return_on_ad_spend(spark: SparkSession) -> None:
     """create_return_on_ad_spend returns exactly its reviewed expected rows."""
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert inputs.RENAME_MARKETING_CHANNEL_REVIEWED, review_message(
-        "fact_session",
-        "RENAME_MARKETING_CHANNEL",
-    )
-    assert inputs.CONVERT_SPEND_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "marketing_spend",
-        "CONVERT_SPEND_AMOUNT_TO_EUROS",
-    )
-    assert expected.CREATE_RETURN_ON_AD_SPEND_REVIEWED, review_message(
-        "kpi_channel_performance",
-        "CREATE_RETURN_ON_AD_SPEND",
-    )
+    assert review.is_reviewed("kpi_channel_performance"), review.state("kpi_channel_performance")
     df_actual = job.create_return_on_ad_spend(
         rows_to_df(spark, expected.CREATE_CONVERSION_RATE_ROWS, CREATE_CONVERSION_RATE_SCHEMA),
     )

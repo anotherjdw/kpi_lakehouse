@@ -20,10 +20,10 @@ from kpi_lakehouse.jobs.fact_session import (
     fact_session_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.fact_session import expected, inputs
 from tests.helpers import (
     column_types,
-    review_message,
     row_key,
     rows_to_df,
 )
@@ -78,15 +78,7 @@ CREATE_CONVERTED_CUSTOMER_FLAG_SCHEMA = StructType(
 
 def test_join_customer_data(spark: SparkSession) -> None:
     """join_customer_data returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.JOIN_CUSTOMER_DATA_REVIEWED, review_message(
-        "fact_session",
-        "JOIN_CUSTOMER_DATA",
-    )
+    assert review.is_reviewed("fact_session"), review.state("fact_session")
     df_actual = job.join_customer_data(
         rows_to_df(spark, inputs.SESSIONS_ROWS, schema_definitions.sessions_schema),
         rows_to_df(spark, inputs.DIM_CUSTOMER_ROWS, schema_definitions.dim_customer_schema),
@@ -101,12 +93,7 @@ def test_join_customer_data(spark: SparkSession) -> None:
 
 def test_create_date_key(spark: SparkSession) -> None:
     """create_date_key returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.CREATE_DATE_KEY_REVIEWED, review_message("fact_session", "CREATE_DATE_KEY")
+    assert review.is_reviewed("fact_session"), review.state("fact_session")
     df_actual = job.create_date_key(
         rows_to_df(spark, expected.JOIN_CUSTOMER_DATA_ROWS, JOIN_CUSTOMER_DATA_SCHEMA),
     )
@@ -120,15 +107,7 @@ def test_create_date_key(spark: SparkSession) -> None:
 
 def test_create_converted_customer_flag(spark: SparkSession) -> None:
     """create_converted_customer_flag returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.CREATE_CONVERTED_CUSTOMER_FLAG_REVIEWED, review_message(
-        "fact_session",
-        "CREATE_CONVERTED_CUSTOMER_FLAG",
-    )
+    assert review.is_reviewed("fact_session"), review.state("fact_session")
     df_actual = job.create_converted_customer_flag(
         rows_to_df(spark, expected.CREATE_DATE_KEY_ROWS, CREATE_DATE_KEY_SCHEMA),
     )
@@ -146,15 +125,7 @@ def test_create_converted_customer_flag(spark: SparkSession) -> None:
 
 def test_rename_marketing_channel(spark: SparkSession) -> None:
     """rename_marketing_channel returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.RENAME_MARKETING_CHANNEL_REVIEWED, review_message(
-        "fact_session",
-        "RENAME_MARKETING_CHANNEL",
-    )
+    assert review.is_reviewed("fact_session"), review.state("fact_session")
     df_actual = job.rename_marketing_channel(
         rows_to_df(
             spark,
