@@ -198,21 +198,3 @@ def processing_dates(sources: Mapping[str, SourceFixture]) -> dict[str, list[str
         for alias, source in sources.items()
         if source.partition_key is not None
     }
-
-
-def inputs_message(job: str) -> str:
-    """Say what to do before a test can use a job's input rows: fill them in."""
-    return (
-        f"tests/fixtures/{job}/inputs.py still holds example rows. Replace them with rows "
-        "that exercise the transformations and set INPUTS_FILLED = True, then run: "
-        f"engineering-automation generate expected-outputs . {job}"
-    )
-
-
-def review_message(job: str, name: str) -> str:
-    """Say what to do before a test can use a transformation's expected rows: review them."""
-    return (
-        f"tests/fixtures/{job}/expected.py: {name}_ROWS is not reviewed. If it is empty, "
-        f"run: engineering-automation generate expected-outputs . {job}. Check and correct "
-        f"every row, then set {name}_REVIEWED = True."
-    )

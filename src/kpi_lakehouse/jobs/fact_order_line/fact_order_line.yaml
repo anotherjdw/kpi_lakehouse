@@ -6,6 +6,9 @@
 job:
   name: fact_order_line
   description: Fact table providing summary of key information about items ordered by the customer.
+  # The review of this job's test data: null until you review it, then the line that
+  # `make review JOB=fact_order_line` prints. No tool writes it.
+  review: "35142a093e8a"
   glue:
     worker_type: G.1X
     number_of_workers: 5

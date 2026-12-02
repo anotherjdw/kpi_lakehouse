@@ -1,10 +1,8 @@
 """Input rows for the orders tests, one list per source.
 
-Replace the example rows with 3-5 rows that exercise the transformations, then set
-INPUTS_FILLED = True. Column names and types follow each source's contract.
-
-A source that reads another job's output takes that job's expected output rows, imported
-from its fixtures below with their REVIEWED flag; the tests fail until they are reviewed.
+Each source's rows follow its contract; a source that reads another job's output follows that
+job's output contract. They are reviewed together with expected.py: run
+`make review JOB=orders`.
 """
 
 from datetime import date, datetime
@@ -13,217 +11,231 @@ from hashlib import md5, sha256
 
 from pyspark.sql import Row
 
-from tests.fixtures.fx_rates.expected import COALESCE_RATE_DATE_REVIEWED
-from tests.fixtures.fx_rates.expected import COALESCE_RATE_DATE_ROWS as FX_RATES_ROWS
-
-INPUTS_FILLED = True
-
-# Five orders between 15 and 18 October 2026, one per currency plus a test order, shaped like
-# shop_simulator's engine.py: a row per status version, exported on the day of updated_at, with
-# lifecycle gaps from config.yaml (placed_to_paid 0.05-0.5h, paid_to_shipped 18-48h,
-# shipped_to_delivered 24-96h, paid_to_cancelled 1-20h).
-ORDERS_ROWS = [
-    # EUR, placed, paid, shipped, then delivered on the 18th: keep latest status keeps only the
-    # delivered version. Line 1 is returned (see the returns fixture).
+ORDERS_ROWS: list[Row] = [
+    # C1 (create_order_date): one order whose order_ts is late in the evening of 2026-11-02 UTC, so
+    #   order_date is 2026-11-02
     Row(
-        export_date=date(2026, 10, 15),
-        order_id="ORD-000004812",
-        customer_id="C0000417",
-        session_id="3f9c2a7e51d84b06a1e7c4d29b8f6053",
-        order_ts=datetime(2026, 10, 15, 10, 12, 30, 120000),
-        order_status="placed",
-        updated_at=datetime(2026, 10, 15, 10, 12, 30, 120000),
-        currency_code="EUR",
-        shipping_fee=Decimal("4.95"),
-        voucher_code=None,
-        payment_method="card",
-        shipping_country="DE",
-        is_test_order=False,
-    ),
-    Row(
-        export_date=date(2026, 10, 15),
-        order_id="ORD-000004812",
-        customer_id="C0000417",
-        session_id="3f9c2a7e51d84b06a1e7c4d29b8f6053",
-        order_ts=datetime(2026, 10, 15, 10, 12, 30, 120000),
+        export_date=date(2026, 11, 3),
+        order_id="ORD-000100001",
+        customer_id="C0000001",
+        session_id="7c1e9a04b2d64f58a3e0c97b15d2f86a",
+        order_ts=datetime(2026, 11, 2, 23, 30, 15, 123000),
         order_status="paid",
-        updated_at=datetime(2026, 10, 15, 10, 31, 5, 480000),
-        currency_code="EUR",
-        shipping_fee=Decimal("4.95"),
-        voucher_code=None,
-        payment_method="card",
-        shipping_country="DE",
-        is_test_order=False,
-    ),
-    Row(
-        export_date=date(2026, 10, 16),
-        order_id="ORD-000004812",
-        customer_id="C0000417",
-        session_id="3f9c2a7e51d84b06a1e7c4d29b8f6053",
-        order_ts=datetime(2026, 10, 15, 10, 12, 30, 120000),
-        order_status="shipped",
-        updated_at=datetime(2026, 10, 16, 14, 2, 44, 910000),
-        currency_code="EUR",
-        shipping_fee=Decimal("4.95"),
-        voucher_code=None,
-        payment_method="card",
-        shipping_country="DE",
-        is_test_order=False,
-    ),
-    Row(
-        export_date=date(2026, 10, 18),
-        order_id="ORD-000004812",
-        customer_id="C0000417",
-        session_id="3f9c2a7e51d84b06a1e7c4d29b8f6053",
-        order_ts=datetime(2026, 10, 15, 10, 12, 30, 120000),
-        order_status="delivered",
-        updated_at=datetime(2026, 10, 18, 11, 37, 21, 455000),
-        currency_code="EUR",
-        shipping_fee=Decimal("4.95"),
-        voucher_code=None,
-        payment_method="card",
-        shipping_country="DE",
-        is_test_order=False,
-    ),
-    # PLN, placed on Saturday by customer service (no session): joins the rate carried from Friday.
-    Row(
-        export_date=date(2026, 10, 17),
-        order_id="ORD-000004813",
-        customer_id="C0001288",
-        session_id=None,
-        order_ts=datetime(2026, 10, 17, 9, 45, 0),
-        order_status="placed",
-        updated_at=datetime(2026, 10, 17, 9, 45, 0),
+        updated_at=datetime(2026, 11, 3, 8, 0),
         currency_code="PLN",
-        shipping_fee=Decimal("20.30"),
+        shipping_fee=Decimal("8.54"),
+        voucher_code="AUTUMN10",
+        payment_method="card",
+        shipping_country="PL",
+        is_test_order=False,
+    ),
+    # C2 (keep_latest_status): order ORD-000100002 has an older placed version and a later shipped
+    #   version, so only the later one stays; a test order is filtered out; the order of C1 is its
+    #   own latest version
+    Row(
+        export_date=date(2026, 11, 3),
+        order_id="ORD-000100002",
+        customer_id="C0000002",
+        session_id="e40b6d2fa91c4387b5d0a6e2c8f71b39",
+        order_ts=datetime(2026, 11, 2, 10, 0),
+        order_status="placed",
+        updated_at=datetime(2026, 11, 2, 10, 5),
+        currency_code="PLN",
+        shipping_fee=Decimal("4.27"),
         voucher_code=None,
         payment_method="paypal",
         shipping_country="PL",
         is_test_order=False,
     ),
-    # CHF, with a voucher: placed and paid on the 16th, shipped on the 17th, delivered on the
-    # 18th. Both lines are returned (see the returns fixture).
+    # C2 (keep_latest_status): order ORD-000100002 has an older placed version and a later shipped
+    #   version, so only the later one stays; a test order is filtered out; the order of C1 is its
+    #   own latest version
     Row(
-        export_date=date(2026, 10, 16),
-        order_id="ORD-000004814",
-        customer_id="C0000953",
-        session_id="a84e1d6c0b9f42e7953c2f18d7a6b04e",
-        order_ts=datetime(2026, 10, 16, 19, 20, 11, 305000),
-        order_status="placed",
-        updated_at=datetime(2026, 10, 16, 19, 20, 11, 305000),
-        currency_code="CHF",
-        shipping_fee=Decimal("5.20"),
-        voucher_code="WELCOME10",
-        payment_method="klarna_invoice",
-        shipping_country="CH",
-        is_test_order=False,
-    ),
-    Row(
-        export_date=date(2026, 10, 16),
-        order_id="ORD-000004814",
-        customer_id="C0000953",
-        session_id="a84e1d6c0b9f42e7953c2f18d7a6b04e",
-        order_ts=datetime(2026, 10, 16, 19, 20, 11, 305000),
-        order_status="paid",
-        updated_at=datetime(2026, 10, 16, 19, 28, 40, 770000),
-        currency_code="CHF",
-        shipping_fee=Decimal("5.20"),
-        voucher_code="WELCOME10",
-        payment_method="klarna_invoice",
-        shipping_country="CH",
-        is_test_order=False,
-    ),
-    Row(
-        export_date=date(2026, 10, 17),
-        order_id="ORD-000004814",
-        customer_id="C0000953",
-        session_id="a84e1d6c0b9f42e7953c2f18d7a6b04e",
-        order_ts=datetime(2026, 10, 16, 19, 20, 11, 305000),
+        export_date=date(2026, 11, 5),
+        order_id="ORD-000100002",
+        customer_id="C0000002",
+        session_id="e40b6d2fa91c4387b5d0a6e2c8f71b39",
+        order_ts=datetime(2026, 11, 2, 10, 0),
         order_status="shipped",
-        updated_at=datetime(2026, 10, 17, 15, 52, 6, 130000),
-        currency_code="CHF",
-        shipping_fee=Decimal("5.20"),
-        voucher_code="WELCOME10",
-        payment_method="klarna_invoice",
-        shipping_country="CH",
-        is_test_order=False,
-    ),
-    Row(
-        export_date=date(2026, 10, 18),
-        order_id="ORD-000004814",
-        customer_id="C0000953",
-        session_id="a84e1d6c0b9f42e7953c2f18d7a6b04e",
-        order_ts=datetime(2026, 10, 16, 19, 20, 11, 305000),
-        order_status="delivered",
-        updated_at=datetime(2026, 10, 18, 17, 14, 48, 390000),
-        currency_code="CHF",
-        shipping_fee=Decimal("5.20"),
-        voucher_code="WELCOME10",
-        payment_method="klarna_invoice",
-        shipping_country="CH",
-        is_test_order=False,
-    ),
-    # PLN, PL, placed then paid then cancelled before shipping. Its fee uses PLN's
-    # price_factor of 4.10, as ORD-000004813 does (4.95 EUR -> 20.30 PLN).
-    Row(
-        export_date=date(2026, 10, 15),
-        order_id="ORD-000004815",
-        customer_id="C0001502",
-        session_id="c51b8e2f7a3d49c0b6e1f4a92d7c8e35",
-        order_ts=datetime(2026, 10, 15, 21, 5, 42, 610000),
-        order_status="placed",
-        updated_at=datetime(2026, 10, 15, 21, 5, 42, 610000),
+        updated_at=datetime(2026, 11, 5, 9, 0),
         currency_code="PLN",
-        shipping_fee=Decimal("20.30"),
+        shipping_fee=Decimal("4.27"),
         voucher_code=None,
-        payment_method="card",
+        payment_method="paypal",
         shipping_country="PL",
         is_test_order=False,
     ),
+    # C2 (keep_latest_status): order ORD-000100002 has an older placed version and a later shipped
+    #   version, so only the later one stays; a test order is filtered out; the order of C1 is its
+    #   own latest version
     Row(
-        export_date=date(2026, 10, 15),
-        order_id="ORD-000004815",
-        customer_id="C0001502",
-        session_id="c51b8e2f7a3d49c0b6e1f4a92d7c8e35",
-        order_ts=datetime(2026, 10, 15, 21, 5, 42, 610000),
+        export_date=date(2026, 11, 3),
+        order_id="ORD-000100003",
+        customer_id="C0000003",
+        session_id=None,
+        order_ts=datetime(2026, 11, 2, 12, 0),
         order_status="paid",
-        updated_at=datetime(2026, 10, 15, 21, 20, 18, 45000),
+        updated_at=datetime(2026, 11, 3, 12, 0),
         currency_code="PLN",
-        shipping_fee=Decimal("20.30"),
+        shipping_fee=Decimal("4.27"),
         voucher_code=None,
         payment_method="card",
         shipping_country="PL",
-        is_test_order=False,
-    ),
-    Row(
-        export_date=date(2026, 10, 16),
-        order_id="ORD-000004815",
-        customer_id="C0001502",
-        session_id="c51b8e2f7a3d49c0b6e1f4a92d7c8e35",
-        order_ts=datetime(2026, 10, 15, 21, 5, 42, 610000),
-        order_status="cancelled",
-        updated_at=datetime(2026, 10, 16, 8, 41, 3, 220000),
-        currency_code="PLN",
-        shipping_fee=Decimal("20.30"),
-        voucher_code=None,
-        payment_method="card",
-        shipping_country="PL",
-        is_test_order=False,
-    ),
-    # EUR internal QA order, placed on Sunday: keep latest status drops it.
-    Row(
-        export_date=date(2026, 10, 18),
-        order_id="ORD-000004816",
-        customer_id="C0000088",
-        session_id="e27d9b4a6c1f40389a5e0b7d3c6f2a91",
-        order_ts=datetime(2026, 10, 18, 11, 3, 57, 840000),
-        order_status="placed",
-        updated_at=datetime(2026, 10, 18, 11, 3, 57, 840000),
-        currency_code="EUR",
-        shipping_fee=Decimal("4.95"),
-        voucher_code=None,
-        payment_method="card",
-        shipping_country="NL",
         is_test_order=True,
+    ),
+    # C3 (join_fx_rates): PLN rates exist for 2026-11-02 so the earlier orders match; an order in
+    #   CHF on 2026-11-04 matches the CHF rate for its date
+    Row(
+        export_date=date(2026, 11, 5),
+        order_id="ORD-000100004",
+        customer_id="C0000004",
+        session_id=None,
+        order_ts=datetime(2026, 11, 4, 9, 0),
+        order_status="paid",
+        updated_at=datetime(2026, 11, 5, 9, 0),
+        currency_code="CHF",
+        shipping_fee=Decimal("5.00"),
+        voucher_code=None,
+        payment_method="bank_transfer",
+        shipping_country="DE",
+        is_test_order=False,
+    ),
+    # C4 (convert_shipping_fee): an order in SEK with a rate of 11.50000000 gets shipping_fee_eur =
+    #   23.00 / 11.5 = 2.00; PLN orders of C1 and C2 convert too; a zero fee gives 0.00
+    Row(
+        export_date=date(2026, 11, 6),
+        order_id="ORD-000100005",
+        customer_id="C0000005",
+        session_id=None,
+        order_ts=datetime(2026, 11, 6, 7, 0),
+        order_status="delivered",
+        updated_at=datetime(2026, 11, 6, 18, 0),
+        currency_code="SEK",
+        shipping_fee=Decimal("23.00"),
+        voucher_code="WELCOME15",
+        payment_method="klarna_invoice",
+        shipping_country="SE",
+        is_test_order=False,
+    ),
+    # C4 (convert_shipping_fee): an order in SEK with a rate of 11.50000000 gets shipping_fee_eur =
+    #   23.00 / 11.5 = 2.00; PLN orders of C1 and C2 convert too; a zero fee gives 0.00
+    Row(
+        export_date=date(2026, 11, 6),
+        order_id="ORD-000100006",
+        customer_id="C0000006",
+        session_id=None,
+        order_ts=datetime(2026, 11, 6, 8, 0),
+        order_status="paid",
+        updated_at=datetime(2026, 11, 6, 18, 30),
+        currency_code="SEK",
+        shipping_fee=Decimal("0.00"),
+        voucher_code=None,
+        payment_method="card",
+        shipping_country="SE",
+        is_test_order=False,
+    ),
+    # C5 (optional columns): every optional column empty
+    Row(
+        export_date=date(2026, 11, 7),
+        order_id="ORD-000100007",
+        customer_id="C0000007",
+        session_id=None,
+        order_ts=datetime(2026, 11, 7, 9, 0),
+        order_status="placed",
+        updated_at=datetime(2026, 11, 7, 9, 1),
+        currency_code="EUR",
+        shipping_fee=Decimal("4.90"),
+        voucher_code=None,
+        payment_method="card",
+        shipping_country="DE",
+        is_test_order=False,
+    ),
+    # C6 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        export_date=date(2026, 11, 8),
+        order_id="ORD-000100008",
+        customer_id="C0000008",
+        session_id=None,
+        order_ts=datetime(2026, 11, 8, 9, 0),
+        order_status="placed",
+        updated_at=datetime(2026, 11, 8, 9, 1),
+        currency_code="DKK",
+        shipping_fee=Decimal("29.00"),
+        voucher_code=None,
+        payment_method="paypal",
+        shipping_country="DK",
+        is_test_order=False,
+    ),
+    # C6 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        export_date=date(2026, 11, 9),
+        order_id="ORD-000100009",
+        customer_id="C0000009",
+        session_id=None,
+        order_ts=datetime(2026, 11, 8, 15, 0),
+        order_status="placed",
+        updated_at=datetime(2026, 11, 9, 9, 1),
+        currency_code="DKK",
+        shipping_fee=Decimal("29.00"),
+        voucher_code=None,
+        payment_method="paypal",
+        shipping_country="DK",
+        is_test_order=False,
+    ),
+]
+
+FX_RATES_ROWS: list[Row] = [
+    # C3 (join_fx_rates): PLN rates exist for 2026-11-02 so the earlier orders match; an order in
+    #   CHF on 2026-11-04 matches the CHF rate for its date
+    Row(
+        rate_date=date(2026, 11, 2),
+        base_currency="EUR",
+        quote_currency="PLN",
+        rate=Decimal("4.27000000"),
+    ),
+    # C3 (join_fx_rates): PLN rates exist for 2026-11-02 so the earlier orders match; an order in
+    #   CHF on 2026-11-04 matches the CHF rate for its date
+    Row(
+        rate_date=date(2026, 11, 3),
+        base_currency="EUR",
+        quote_currency="PLN",
+        rate=Decimal("4.30000000"),
+    ),
+    # C3 (join_fx_rates): PLN rates exist for 2026-11-02 so the earlier orders match; an order in
+    #   CHF on 2026-11-04 matches the CHF rate for its date
+    Row(
+        rate_date=date(2026, 11, 4),
+        base_currency="EUR",
+        quote_currency="CHF",
+        rate=Decimal("0.94170000"),
+    ),
+    # C4 (convert_shipping_fee): an order in SEK with a rate of 11.50000000 gets shipping_fee_eur =
+    #   23.00 / 11.5 = 2.00; PLN orders of C1 and C2 convert too; a zero fee gives 0.00
+    Row(
+        rate_date=date(2026, 11, 6),
+        base_currency="EUR",
+        quote_currency="SEK",
+        rate=Decimal("11.50000000"),
+    ),
+    # C5 (optional columns): every optional column empty
+    Row(
+        rate_date=date(2026, 11, 7),
+        base_currency="EUR",
+        quote_currency="EUR",
+        rate=Decimal("1.00000000"),
+    ),
+    # C6 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        rate_date=date(2026, 11, 7),
+        base_currency="EUR",
+        quote_currency="DKK",
+        rate=Decimal("7.45000000"),
+    ),
+    # C6 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        rate_date=date(2026, 11, 8),
+        base_currency="EUR",
+        quote_currency="DKK",
+        rate=Decimal("7.46000000"),
     ),
 ]

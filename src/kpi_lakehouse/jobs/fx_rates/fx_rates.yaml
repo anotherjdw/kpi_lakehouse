@@ -6,6 +6,9 @@
 job:
   name: fx_rates
   description: Provides currency rates to enable conversion of fees and prices to Euros.
+  # The review of this job's test data: null until you review it, then the line that
+  # `make review JOB=fx_rates` prints. No tool writes it.
+  review: "0332a866a056"
   glue:
     worker_type: G.1X
     number_of_workers: 2

@@ -19,11 +19,10 @@ from kpi_lakehouse.jobs.products import (
     products_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.products import expected, inputs
 from tests.helpers import (
     column_types,
-    inputs_message,
-    review_message,
     row_key,
     rows_to_df,
 )
@@ -80,11 +79,7 @@ ADD_VALIDITY_WINDOW_SCHEMA = StructType(
 
 def test_create_tracked_columns(spark: SparkSession) -> None:
     """create_tracked_columns returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("products")
-    assert expected.CREATE_TRACKED_COLUMNS_REVIEWED, review_message(
-        "products",
-        "CREATE_TRACKED_COLUMNS",
-    )
+    assert review.is_reviewed("products"), review.state("products")
     df_actual = job.create_tracked_columns(
         rows_to_df(spark, inputs.PRODUCTS_ROWS, schema_definitions.products_raw_schema),
     )
@@ -102,11 +97,7 @@ def test_create_tracked_columns(spark: SparkSession) -> None:
 
 def test_filter_version_starts(spark: SparkSession) -> None:
     """filter_version_starts returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("products")
-    assert expected.FILTER_VERSION_STARTS_REVIEWED, review_message(
-        "products",
-        "FILTER_VERSION_STARTS",
-    )
+    assert review.is_reviewed("products"), review.state("products")
     df_actual = job.filter_version_starts(
         rows_to_df(spark, expected.CREATE_TRACKED_COLUMNS_ROWS, CREATE_TRACKED_COLUMNS_SCHEMA),
     )
@@ -124,8 +115,7 @@ def test_filter_version_starts(spark: SparkSession) -> None:
 
 def test_add_validity_window(spark: SparkSession) -> None:
     """add_validity_window returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("products")
-    assert expected.ADD_VALIDITY_WINDOW_REVIEWED, review_message("products", "ADD_VALIDITY_WINDOW")
+    assert review.is_reviewed("products"), review.state("products")
     df_actual = job.add_validity_window(
         rows_to_df(spark, expected.FILTER_VERSION_STARTS_ROWS, FILTER_VERSION_STARTS_SCHEMA),
     )
@@ -139,11 +129,7 @@ def test_add_validity_window(spark: SparkSession) -> None:
 
 def test_create_product_version_id(spark: SparkSession) -> None:
     """create_product_version_id returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("products")
-    assert expected.CREATE_PRODUCT_VERSION_ID_REVIEWED, review_message(
-        "products",
-        "CREATE_PRODUCT_VERSION_ID",
-    )
+    assert review.is_reviewed("products"), review.state("products")
     df_actual = job.create_product_version_id(
         rows_to_df(spark, expected.ADD_VALIDITY_WINDOW_ROWS, ADD_VALIDITY_WINDOW_SCHEMA),
     )

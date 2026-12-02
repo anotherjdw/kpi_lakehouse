@@ -20,6 +20,7 @@ from kpi_lakehouse.jobs.kpi_daily_sales import (
     kpi_daily_sales as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.kpi_daily_sales import expected, inputs
 from tests.helpers import (
     SourceFixture,
@@ -28,7 +29,6 @@ from tests.helpers import (
     fixture_dates,
     processing_dates,
     registered_partitions,
-    review_message,
     row_key,
     rows_to_df,
     write_sources,
@@ -66,11 +66,7 @@ def test_run_end_to_end(
     spark: SparkSession, test_dir: Path, monkeypatch: pytest.MonkeyPatch, output_table: str
 ) -> None:
     """run() writes exactly the job's reviewed output rows and registers them in the table."""
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert expected.CREATE_CANCELLATION_RATE_COLUMN_REVIEWED, review_message(
-        "kpi_daily_sales",
-        "CREATE_CANCELLATION_RATE_COLUMN",
-    )
+    assert review.is_reviewed("kpi_daily_sales"), review.state("kpi_daily_sales")
     dates = processing_dates(SOURCES)
     output_path = str(test_dir / "output")
     argv = [

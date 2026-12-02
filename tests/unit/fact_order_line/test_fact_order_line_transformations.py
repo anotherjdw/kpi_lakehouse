@@ -20,10 +20,10 @@ from kpi_lakehouse.jobs.fact_order_line import (
     fact_order_line_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.fact_order_line import expected, inputs
 from tests.helpers import (
     column_types,
-    review_message,
     row_key,
     rows_to_df,
 )
@@ -349,22 +349,7 @@ CREATE_MKT_CHANNEL_SCHEMA = StructType(
 
 def test_select_order_columns(spark: SparkSession) -> None:
     """select_order_columns returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.SELECT_ORDER_COLUMNS_REVIEWED, review_message(
-        "fact_order_line",
-        "SELECT_ORDER_COLUMNS",
-    )
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.select_order_columns(
         rows_to_df(spark, inputs.ORDERS_ROWS, schema_definitions.orders_schema),
     )
@@ -378,22 +363,7 @@ def test_select_order_columns(spark: SparkSession) -> None:
 
 def test_keep_latest_return_status(spark: SparkSession) -> None:
     """keep_latest_return_status returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.KEEP_LATEST_RETURN_STATUS_REVIEWED, review_message(
-        "fact_order_line",
-        "KEEP_LATEST_RETURN_STATUS",
-    )
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.keep_latest_return_status(
         rows_to_df(spark, inputs.RETURNS_ROWS, schema_definitions.returns_schema),
     )
@@ -411,22 +381,7 @@ def test_keep_latest_return_status(spark: SparkSession) -> None:
 
 def test_keep_session_landing_row(spark: SparkSession) -> None:
     """keep_session_landing_row returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.KEEP_SESSION_LANDING_ROW_REVIEWED, review_message(
-        "fact_order_line",
-        "KEEP_SESSION_LANDING_ROW",
-    )
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.keep_session_landing_row(
         rows_to_df(spark, inputs.SESSIONS_ROWS, schema_definitions.sessions_schema),
     )
@@ -444,22 +399,7 @@ def test_keep_session_landing_row(spark: SparkSession) -> None:
 
 def test_join_order_items_to_orders(spark: SparkSession) -> None:
     """join_order_items_to_orders returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.JOIN_ORDER_ITEMS_TO_ORDERS_REVIEWED, review_message(
-        "fact_order_line",
-        "JOIN_ORDER_ITEMS_TO_ORDERS",
-    )
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.join_order_items_to_orders(
         rows_to_df(spark, expected.SELECT_ORDER_COLUMNS_ROWS, SELECT_ORDER_COLUMNS_SCHEMA),
         rows_to_df(spark, inputs.ORDER_ITEMS_ROWS, schema_definitions.order_items_schema),
@@ -478,22 +418,7 @@ def test_join_order_items_to_orders(spark: SparkSession) -> None:
 
 def test_aggregate_returns(spark: SparkSession) -> None:
     """aggregate_returns returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.AGGREGATE_RETURNS_REVIEWED, review_message(
-        "fact_order_line",
-        "AGGREGATE_RETURNS",
-    )
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.aggregate_returns(
         rows_to_df(
             spark,
@@ -511,22 +436,7 @@ def test_aggregate_returns(spark: SparkSession) -> None:
 
 def test_join_customer_version_to_order_data(spark: SparkSession) -> None:
     """join_customer_version_to_order_data returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.JOIN_CUSTOMER_VERSION_TO_ORDER_DATA_REVIEWED, review_message(
-        "fact_order_line",
-        "JOIN_CUSTOMER_VERSION_TO_ORDER_DATA",
-    )
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.join_customer_version_to_order_data(
         rows_to_df(
             spark,
@@ -549,22 +459,7 @@ def test_join_customer_version_to_order_data(spark: SparkSession) -> None:
 
 def test_join_product_version_to_orders_data(spark: SparkSession) -> None:
     """join_product_version_to_orders_data returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.JOIN_PRODUCT_VERSION_TO_ORDERS_DATA_REVIEWED, review_message(
-        "fact_order_line",
-        "JOIN_PRODUCT_VERSION_TO_ORDERS_DATA",
-    )
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.join_product_version_to_orders_data(
         rows_to_df(
             spark,
@@ -587,22 +482,7 @@ def test_join_product_version_to_orders_data(spark: SparkSession) -> None:
 
 def test_create_cost_column(spark: SparkSession) -> None:
     """create_cost_column returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.CREATE_COST_COLUMN_REVIEWED, review_message(
-        "fact_order_line",
-        "CREATE_COST_COLUMN",
-    )
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.create_cost_column(
         rows_to_df(
             spark,
@@ -620,22 +500,7 @@ def test_create_cost_column(spark: SparkSession) -> None:
 
 def test_create_gross_margin_column(spark: SparkSession) -> None:
     """create_gross_margin_column returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.CREATE_GROSS_MARGIN_COLUMN_REVIEWED, review_message(
-        "fact_order_line",
-        "CREATE_GROSS_MARGIN_COLUMN",
-    )
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.create_gross_margin_column(
         rows_to_df(spark, expected.CREATE_COST_COLUMN_ROWS, CREATE_COST_COLUMN_SCHEMA),
     )
@@ -653,22 +518,7 @@ def test_create_gross_margin_column(spark: SparkSession) -> None:
 
 def test_join_aggregated_returns_to_order_data(spark: SparkSession) -> None:
     """join_aggregated_returns_to_order_data returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.JOIN_AGGREGATED_RETURNS_TO_ORDER_DATA_REVIEWED, review_message(
-        "fact_order_line",
-        "JOIN_AGGREGATED_RETURNS_TO_ORDER_DATA",
-    )
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.join_aggregated_returns_to_order_data(
         rows_to_df(spark, expected.AGGREGATE_RETURNS_ROWS, AGGREGATE_RETURNS_SCHEMA),
         rows_to_df(
@@ -691,22 +541,7 @@ def test_join_aggregated_returns_to_order_data(spark: SparkSession) -> None:
 
 def test_fill_missing_returns(spark: SparkSession) -> None:
     """fill_missing_returns returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.FILL_MISSING_RETURNS_REVIEWED, review_message(
-        "fact_order_line",
-        "FILL_MISSING_RETURNS",
-    )
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.fill_missing_returns(
         rows_to_df(
             spark,
@@ -724,22 +559,7 @@ def test_fill_missing_returns(spark: SparkSession) -> None:
 
 def test_create_net_revenue_after_returns(spark: SparkSession) -> None:
     """create_net_revenue_after_returns returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.CREATE_NET_REVENUE_AFTER_RETURNS_REVIEWED, review_message(
-        "fact_order_line",
-        "CREATE_NET_REVENUE_AFTER_RETURNS",
-    )
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.create_net_revenue_after_returns(
         rows_to_df(spark, expected.FILL_MISSING_RETURNS_ROWS, FILL_MISSING_RETURNS_SCHEMA),
     )
@@ -757,22 +577,7 @@ def test_create_net_revenue_after_returns(spark: SparkSession) -> None:
 
 def test_join_session_channel(spark: SparkSession) -> None:
     """join_session_channel returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.JOIN_SESSION_CHANNEL_REVIEWED, review_message(
-        "fact_order_line",
-        "JOIN_SESSION_CHANNEL",
-    )
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.join_session_channel(
         rows_to_df(
             spark,
@@ -791,22 +596,7 @@ def test_join_session_channel(spark: SparkSession) -> None:
 
 def test_join_sessions_for_fallback_channel(spark: SparkSession) -> None:
     """join_sessions_for_fallback_channel returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.JOIN_SESSIONS_FOR_FALLBACK_CHANNEL_REVIEWED, review_message(
-        "fact_order_line",
-        "JOIN_SESSIONS_FOR_FALLBACK_CHANNEL",
-    )
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.join_sessions_for_fallback_channel(
         rows_to_df(spark, expected.JOIN_SESSION_CHANNEL_ROWS, JOIN_SESSION_CHANNEL_SCHEMA),
         rows_to_df(spark, inputs.SESSIONS_ROWS, schema_definitions.sessions_schema),
@@ -825,22 +615,7 @@ def test_join_sessions_for_fallback_channel(spark: SparkSession) -> None:
 
 def test_create_mkt_channel(spark: SparkSession) -> None:
     """create_mkt_channel returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.CREATE_MKT_CHANNEL_REVIEWED, review_message(
-        "fact_order_line",
-        "CREATE_MKT_CHANNEL",
-    )
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.create_mkt_channel(
         rows_to_df(
             spark,
@@ -858,19 +633,7 @@ def test_create_mkt_channel(spark: SparkSession) -> None:
 
 def test_create_date_key(spark: SparkSession) -> None:
     """create_date_key returns exactly its reviewed expected rows."""
-    assert inputs.SELECT_DIMENSIONS_REVIEWED, review_message("dim_customer", "SELECT_DIMENSIONS")
-    assert inputs.JOIN_CATEGORY_PATH_REVIEWED, review_message("dim_product", "JOIN_CATEGORY_PATH")
-    assert inputs.CONVERT_NET_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "order_items",
-        "CONVERT_NET_AMOUNT_TO_EUROS",
-    )
-    assert inputs.CONVERT_SHIPPING_FEE_REVIEWED, review_message("orders", "CONVERT_SHIPPING_FEE")
-    assert inputs.COMPUTE_NET_REFUND_REVIEWED, review_message("returns", "COMPUTE_NET_REFUND")
-    assert inputs.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
-    assert expected.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
+    assert review.is_reviewed("fact_order_line"), review.state("fact_order_line")
     df_actual = job.create_date_key(
         rows_to_df(spark, expected.CREATE_MKT_CHANNEL_ROWS, CREATE_MKT_CHANNEL_SCHEMA),
     )

@@ -16,12 +16,11 @@ from kpi_lakehouse.jobs.dim_dates import (
     dim_dates as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.dim_dates import expected, inputs
 from tests.helpers import (
     SourceFixture,
     column_types,
-    inputs_message,
-    review_message,
     row_key,
     rows_to_df,
     write_sources,
@@ -45,11 +44,7 @@ def test_run_end_to_end(
     spark: SparkSession, test_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """run() over the input rows writes exactly the job's reviewed output rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("dim_dates")
-    assert expected.CREATE_MONTH_END_COLUMN_REVIEWED, review_message(
-        "dim_dates",
-        "CREATE_MONTH_END_COLUMN",
-    )
+    assert review.is_reviewed("dim_dates"), review.state("dim_dates")
     output_path = str(test_dir / "output")
     argv = [
         "dim_dates.py",

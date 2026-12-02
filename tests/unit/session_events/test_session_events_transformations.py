@@ -18,11 +18,10 @@ from kpi_lakehouse.jobs.session_events import (
     session_events_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.session_events import expected, inputs
 from tests.helpers import (
     column_types,
-    inputs_message,
-    review_message,
     row_key,
     rows_to_df,
 )
@@ -52,11 +51,7 @@ DEDUPLICATE_SESSION_DATA_SCHEMA = StructType(
 
 def test_deduplicate_session_data(spark: SparkSession) -> None:
     """deduplicate_session_data returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("session_events")
-    assert expected.DEDUPLICATE_SESSION_DATA_REVIEWED, review_message(
-        "session_events",
-        "DEDUPLICATE_SESSION_DATA",
-    )
+    assert review.is_reviewed("session_events"), review.state("session_events")
     df_actual = job.deduplicate_session_data(
         rows_to_df(spark, inputs.SESSION_EVENTS_ROWS, schema_definitions.session_events_raw_schema),
     )
@@ -74,11 +69,7 @@ def test_deduplicate_session_data(spark: SparkSession) -> None:
 
 def test_derive_marketing_channel(spark: SparkSession) -> None:
     """derive_marketing_channel returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("session_events")
-    assert expected.DERIVE_MARKETING_CHANNEL_REVIEWED, review_message(
-        "session_events",
-        "DERIVE_MARKETING_CHANNEL",
-    )
+    assert review.is_reviewed("session_events"), review.state("session_events")
     df_actual = job.derive_marketing_channel(
         rows_to_df(spark, expected.DEDUPLICATE_SESSION_DATA_ROWS, DEDUPLICATE_SESSION_DATA_SCHEMA),
     )

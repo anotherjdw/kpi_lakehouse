@@ -1,10 +1,8 @@
 """Input rows for the marketing_spend tests, one list per source.
 
-Replace the example rows with 3-5 rows that exercise the transformations, then set
-INPUTS_FILLED = True. Column names and types follow each source's contract.
-
-A source that reads another job's output takes that job's expected output rows, imported
-from its fixtures below with their REVIEWED flag; the tests fail until they are reviewed.
+Each source's rows follow its contract; a source that reads another job's output follows that
+job's output contract. They are reviewed together with expected.py: run
+`make review JOB=marketing_spend`.
 """
 
 from datetime import date, datetime
@@ -13,78 +11,186 @@ from hashlib import md5, sha256
 
 from pyspark.sql import Row
 
-from tests.fixtures.fx_rates.expected import COALESCE_RATE_DATE_REVIEWED
-from tests.fixtures.fx_rates.expected import COALESCE_RATE_DATE_ROWS as FX_RATES_ROWS
-
-INPUTS_FILLED = True
-
-# Spend for the two campaigns whose UTMs appear in the session_events fixture, shaped like
-# shop_simulator's engine.py and config.yaml: reported after midnight, a minute apart per
-# campaign, and restated the next night with clicks and spend moved by up to 4%. Both are
-# EUR accounts, which the fx_rates output covers on every date; the simulator's only other
-# account currency, USD, has no rate there. A third campaign, GA-1003, is a CHF account not in
-# the simulator's config, added so spend converts at a rate other than 1.0.
-MARKETING_SPEND_ROWS = [
-    # GA-1002 (google / cpc, as ORD-000004812's session) for the 15th, first reported at
-    # 00:06 on the 16th, then restated at 00:31 on the 17th: same spend_date, platform and
-    # campaign_id, so keep latest restatement keeps only the second.
+MARKETING_SPEND_ROWS: list[Row] = [
+    # C1 (join_fx_rates): A SEK spend row and a PLN spend row, each with a matching fx rate (same
+    #   date and currency)
     Row(
-        spend_date=date(2026, 10, 15),
+        spend_date=date(2026, 11, 1),
         platform="google_ads",
-        campaign_id="GA-1002",
-        campaign_name="Generic Shopping",
+        campaign_id="GA-2107",
+        campaign_name="Winter Boots DE",
         utm_source="google",
         utm_medium="cpc",
-        utm_campaign="generic_shopping",
-        impressions=14273,
-        clicks=309,
-        spend_amount=Decimal("197.33"),
-        currency_code="EUR",
-        reported_at=datetime(2026, 10, 16, 0, 6),
+        utm_campaign="winter_boots_de",
+        impressions=48210,
+        clicks=1872,
+        spend_amount=Decimal("1152.84"),
+        currency_code="SEK",
+        reported_at=datetime(2026, 11, 2, 3, 15, 44, 2000),
     ),
+    # C1 (join_fx_rates): A SEK spend row and a PLN spend row, each with a matching fx rate (same
+    #   date and currency)
     Row(
-        spend_date=date(2026, 10, 15),
-        platform="google_ads",
-        campaign_id="GA-1002",
-        campaign_name="Generic Shopping",
-        utm_source="google",
-        utm_medium="cpc",
-        utm_campaign="generic_shopping",
-        impressions=14273,
-        clicks=304,
-        spend_amount=Decimal("193.98"),
-        currency_code="EUR",
-        reported_at=datetime(2026, 10, 17, 0, 31),
+        spend_date=date(2026, 11, 1),
+        platform="meta",
+        campaign_id="MT-5530",
+        campaign_name="Retargeting Nordics",
+        utm_source="facebook",
+        utm_medium="paid_social",
+        utm_campaign="retargeting_nordics",
+        impressions=130597,
+        clicks=2310,
+        spend_amount=Decimal("427.31"),
+        currency_code="PLN",
+        reported_at=datetime(2026, 11, 2, 3, 20, 10),
     ),
-    # AF-4001 (awin / affiliate, as ORD-000004814's session) for the 16th, reported once.
+    # C2 (keep_latest_restatement): The same date, platform and campaign reported twice; only the
+    #   later reported_at is kept
     Row(
-        spend_date=date(2026, 10, 16),
+        spend_date=date(2026, 11, 2),
+        platform="tiktok",
+        campaign_id="TT-3301",
+        campaign_name="Autumn Sneakers",
+        utm_source="tiktok",
+        utm_medium="paid_social",
+        utm_campaign="autumn_sneakers",
+        impressions=90000,
+        clicks=1000,
+        spend_amount=Decimal("500.00"),
+        currency_code="SEK",
+        reported_at=datetime(2026, 11, 3, 3, 15),
+    ),
+    # C2 (keep_latest_restatement): The same date, platform and campaign reported twice; only the
+    #   later reported_at is kept
+    Row(
+        spend_date=date(2026, 11, 2),
+        platform="tiktok",
+        campaign_id="TT-3301",
+        campaign_name="Autumn Sneakers",
+        utm_source="tiktok",
+        utm_medium="paid_social",
+        utm_campaign="autumn_sneakers",
+        impressions=92000,
+        clicks=1040,
+        spend_amount=Decimal("520.00"),
+        currency_code="SEK",
+        reported_at=datetime(2026, 11, 4, 3, 15),
+    ),
+    # C3 (convert_spend_amount_to_euros): A spend amount divided by its rate gives spend_amount_eur:
+    #   1000.00 SEK / 10.00 = 100.00
+    Row(
+        spend_date=date(2026, 11, 3),
         platform="affiliate_network",
-        campaign_id="AF-4001",
-        campaign_name="Voucher Partners",
+        campaign_id="AF-4012",
+        campaign_name="Partner Deals",
         utm_source="awin",
         utm_medium="affiliate",
-        utm_campaign="voucher_partners",
-        impressions=4541,
-        clicks=131,
-        spend_amount=Decimal("27.96"),
-        currency_code="EUR",
-        reported_at=datetime(2026, 10, 17, 0, 10),
+        utm_campaign="partner_deals",
+        impressions=20000,
+        clicks=300,
+        spend_amount=Decimal("1000.00"),
+        currency_code="SEK",
+        reported_at=datetime(2026, 11, 4, 3, 15),
     ),
-    # GA-1003, a Swiss Google Ads account billed in CHF, for the 16th: not in the simulator's
-    # config, which has no CHF account. Converts at the 16th's CHF rate, 0.9445.
+    # C4 (optional columns): every optional column empty
     Row(
-        spend_date=date(2026, 10, 16),
+        spend_date=date(2026, 11, 4),
+        platform="newsletter_tool",
+        campaign_id="NL-1001",
+        campaign_name="Weekly Newsletter",
+        utm_source=None,
+        utm_medium=None,
+        utm_campaign=None,
+        impressions=15000,
+        clicks=420,
+        spend_amount=Decimal("200.00"),
+        currency_code="SEK",
+        reported_at=datetime(2026, 11, 5, 3, 15),
+    ),
+    # C5 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        spend_date=date(2026, 11, 5),
         platform="google_ads",
-        campaign_id="GA-1003",
-        campaign_name="Generic Shopping CH",
+        campaign_id="GA-2108",
+        campaign_name="Summer Sandals DE",
         utm_source="google",
         utm_medium="cpc",
-        utm_campaign="generic_shopping_ch",
-        impressions=2817,
-        clicks=58,
-        spend_amount=Decimal("36.19"),
-        currency_code="CHF",
-        reported_at=datetime(2026, 10, 17, 0, 12),
+        utm_campaign="summer_sandals_de",
+        impressions=30000,
+        clicks=600,
+        spend_amount=Decimal("300.00"),
+        currency_code="SEK",
+        reported_at=datetime(2026, 11, 6, 3, 15),
+    ),
+    # C5 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        spend_date=date(2026, 11, 6),
+        platform="google_ads",
+        campaign_id="GA-2108",
+        campaign_name="Summer Sandals DE",
+        utm_source="google",
+        utm_medium="cpc",
+        utm_campaign="summer_sandals_de",
+        impressions=31000,
+        clicks=620,
+        spend_amount=Decimal("310.00"),
+        currency_code="SEK",
+        reported_at=datetime(2026, 11, 7, 3, 15),
+    ),
+]
+
+FX_RATES_ROWS: list[Row] = [
+    # C1 (join_fx_rates): A SEK spend row and a PLN spend row, each with a matching fx rate (same
+    #   date and currency)
+    Row(
+        rate_date=date(2026, 11, 1),
+        base_currency="EUR",
+        quote_currency="SEK",
+        rate=Decimal("11.52840000"),
+    ),
+    # C1 (join_fx_rates): A SEK spend row and a PLN spend row, each with a matching fx rate (same
+    #   date and currency)
+    Row(
+        rate_date=date(2026, 11, 1),
+        base_currency="EUR",
+        quote_currency="PLN",
+        rate=Decimal("4.27310000"),
+    ),
+    # C2 (keep_latest_restatement): The same date, platform and campaign reported twice; only the
+    #   later reported_at is kept
+    Row(
+        rate_date=date(2026, 11, 2),
+        base_currency="EUR",
+        quote_currency="SEK",
+        rate=Decimal("10.00000000"),
+    ),
+    # C3 (convert_spend_amount_to_euros): A spend amount divided by its rate gives spend_amount_eur:
+    #   1000.00 SEK / 10.00 = 100.00
+    Row(
+        rate_date=date(2026, 11, 3),
+        base_currency="EUR",
+        quote_currency="SEK",
+        rate=Decimal("10.00000000"),
+    ),
+    # C5 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        rate_date=date(2026, 11, 4),
+        base_currency="EUR",
+        quote_currency="SEK",
+        rate=Decimal("11.50000000"),
+    ),
+    # C5 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        rate_date=date(2026, 11, 5),
+        base_currency="EUR",
+        quote_currency="SEK",
+        rate=Decimal("11.55000000"),
+    ),
+    # C5 (dates): rows on two or more dates of the column the source is read by
+    Row(
+        rate_date=date(2026, 11, 6),
+        base_currency="EUR",
+        quote_currency="SEK",
+        rate=Decimal("11.55000000"),
     ),
 ]

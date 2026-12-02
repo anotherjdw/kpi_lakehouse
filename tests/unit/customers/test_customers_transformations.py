@@ -20,11 +20,10 @@ from kpi_lakehouse.jobs.customers import (
     customers_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.customers import expected, inputs
 from tests.helpers import (
     column_types,
-    inputs_message,
-    review_message,
     row_key,
     rows_to_df,
 )
@@ -181,11 +180,7 @@ SHORTEN_POSTAL_CODE_SCHEMA = StructType(
 
 def test_create_tracked_columns(spark: SparkSession) -> None:
     """create_tracked_columns returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("customers")
-    assert expected.CREATE_TRACKED_COLUMNS_REVIEWED, review_message(
-        "customers",
-        "CREATE_TRACKED_COLUMNS",
-    )
+    assert review.is_reviewed("customers"), review.state("customers")
     df_actual = job.create_tracked_columns(
         rows_to_df(spark, inputs.CUSTOMERS_ROWS, schema_definitions.customers_raw_schema),
     )
@@ -203,11 +198,7 @@ def test_create_tracked_columns(spark: SparkSession) -> None:
 
 def test_filter_version_starts(spark: SparkSession) -> None:
     """filter_version_starts returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("customers")
-    assert expected.FILTER_VERSION_STARTS_REVIEWED, review_message(
-        "customers",
-        "FILTER_VERSION_STARTS",
-    )
+    assert review.is_reviewed("customers"), review.state("customers")
     df_actual = job.filter_version_starts(
         rows_to_df(spark, expected.CREATE_TRACKED_COLUMNS_ROWS, CREATE_TRACKED_COLUMNS_SCHEMA),
     )
@@ -225,8 +216,7 @@ def test_filter_version_starts(spark: SparkSession) -> None:
 
 def test_add_validity_window(spark: SparkSession) -> None:
     """add_validity_window returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("customers")
-    assert expected.ADD_VALIDITY_WINDOW_REVIEWED, review_message("customers", "ADD_VALIDITY_WINDOW")
+    assert review.is_reviewed("customers"), review.state("customers")
     df_actual = job.add_validity_window(
         rows_to_df(spark, expected.FILTER_VERSION_STARTS_ROWS, FILTER_VERSION_STARTS_SCHEMA),
     )
@@ -240,11 +230,7 @@ def test_add_validity_window(spark: SparkSession) -> None:
 
 def test_create_customer_version_id(spark: SparkSession) -> None:
     """create_customer_version_id returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("customers")
-    assert expected.CREATE_CUSTOMER_VERSION_ID_REVIEWED, review_message(
-        "customers",
-        "CREATE_CUSTOMER_VERSION_ID",
-    )
+    assert review.is_reviewed("customers"), review.state("customers")
     df_actual = job.create_customer_version_id(
         rows_to_df(spark, expected.ADD_VALIDITY_WINDOW_ROWS, ADD_VALIDITY_WINDOW_SCHEMA),
     )
@@ -262,11 +248,7 @@ def test_create_customer_version_id(spark: SparkSession) -> None:
 
 def test_pseudonymise_email_data(spark: SparkSession) -> None:
     """pseudonymise_email_data returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("customers")
-    assert expected.PSEUDONYMISE_EMAIL_DATA_REVIEWED, review_message(
-        "customers",
-        "PSEUDONYMISE_EMAIL_DATA",
-    )
+    assert review.is_reviewed("customers"), review.state("customers")
     df_actual = job.pseudonymise_email_data(
         rows_to_df(
             spark,
@@ -288,8 +270,7 @@ def test_pseudonymise_email_data(spark: SparkSession) -> None:
 
 def test_drop_pii_columns(spark: SparkSession) -> None:
     """drop_pii_columns returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("customers")
-    assert expected.DROP_PII_COLUMNS_REVIEWED, review_message("customers", "DROP_PII_COLUMNS")
+    assert review.is_reviewed("customers"), review.state("customers")
     df_actual = job.drop_pii_columns(
         rows_to_df(spark, expected.PSEUDONYMISE_EMAIL_DATA_ROWS, PSEUDONYMISE_EMAIL_DATA_SCHEMA),
     )
@@ -303,8 +284,7 @@ def test_drop_pii_columns(spark: SparkSession) -> None:
 
 def test_create_birth_year(spark: SparkSession) -> None:
     """create_birth_year returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("customers")
-    assert expected.CREATE_BIRTH_YEAR_REVIEWED, review_message("customers", "CREATE_BIRTH_YEAR")
+    assert review.is_reviewed("customers"), review.state("customers")
     df_actual = job.create_birth_year(
         rows_to_df(spark, expected.DROP_PII_COLUMNS_ROWS, DROP_PII_COLUMNS_SCHEMA),
     )
@@ -318,8 +298,7 @@ def test_create_birth_year(spark: SparkSession) -> None:
 
 def test_shorten_postal_code(spark: SparkSession) -> None:
     """shorten_postal_code returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("customers")
-    assert expected.SHORTEN_POSTAL_CODE_REVIEWED, review_message("customers", "SHORTEN_POSTAL_CODE")
+    assert review.is_reviewed("customers"), review.state("customers")
     df_actual = job.shorten_postal_code(
         rows_to_df(spark, expected.CREATE_BIRTH_YEAR_ROWS, CREATE_BIRTH_YEAR_SCHEMA),
     )
@@ -333,11 +312,7 @@ def test_shorten_postal_code(spark: SparkSession) -> None:
 
 def test_remove_deleted_customer_records(spark: SparkSession) -> None:
     """remove_deleted_customer_records returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("customers")
-    assert expected.REMOVE_DELETED_CUSTOMER_RECORDS_REVIEWED, review_message(
-        "customers",
-        "REMOVE_DELETED_CUSTOMER_RECORDS",
-    )
+    assert review.is_reviewed("customers"), review.state("customers")
     df_actual = job.remove_deleted_customer_records(
         rows_to_df(spark, expected.SHORTEN_POSTAL_CODE_ROWS, SHORTEN_POSTAL_CODE_SCHEMA),
     )

@@ -6,6 +6,9 @@
 job:
   name: dim_product
   description: Dimension table containing key information about the product catalog and the category hierarchy of products.
+  # The review of this job's test data: null until you review it, then the line that
+  # `make review JOB=dim_product` prints. No tool writes it.
+  review: "12c295f63243"
   glue:
     worker_type: G.1X
     number_of_workers: 5

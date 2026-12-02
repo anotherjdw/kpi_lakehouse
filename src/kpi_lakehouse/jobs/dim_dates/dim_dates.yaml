@@ -6,6 +6,9 @@
 job:
   name: dim_dates
   description: Creates date related dimensions for use in fact tables.
+  # The review of this job's test data: null until you review it, then the line that
+  # `make review JOB=dim_dates` prints. No tool writes it.
+  review: "f248504b8973"
   glue:
     worker_type: G.1X
     number_of_workers: 2

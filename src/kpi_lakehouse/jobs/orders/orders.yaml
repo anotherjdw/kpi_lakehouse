@@ -6,6 +6,9 @@
 job:
   name: orders
   description: Filters ingested order data to yield the latest status of each order, and converts shipping fee to Euros.
+  # The review of this job's test data: null until you review it, then the line that
+  # `make review JOB=orders` prints. No tool writes it.
+  review: "4b25d1bf3f1e"
   glue:
     worker_type: G.1X
     number_of_workers: 2

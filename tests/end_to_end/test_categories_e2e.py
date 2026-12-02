@@ -16,12 +16,11 @@ from kpi_lakehouse.jobs.categories import (
     categories as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.categories import expected, inputs
 from tests.helpers import (
     SourceFixture,
     column_types,
-    inputs_message,
-    review_message,
     row_key,
     rows_to_df,
     write_sources,
@@ -45,11 +44,7 @@ def test_run_end_to_end(
     spark: SparkSession, test_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """run() over the input rows writes exactly the job's reviewed output rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("categories")
-    assert expected.FLATTEN_CATEGORY_TREE_REVIEWED, review_message(
-        "categories",
-        "FLATTEN_CATEGORY_TREE",
-    )
+    assert review.is_reviewed("categories"), review.state("categories")
     output_path = str(test_dir / "output")
     argv = [
         "categories.py",

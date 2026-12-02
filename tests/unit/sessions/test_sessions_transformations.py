@@ -11,10 +11,10 @@ from kpi_lakehouse.jobs.sessions import (
     sessions_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.sessions import expected, inputs
 from tests.helpers import (
     column_types,
-    review_message,
     row_key,
     rows_to_df,
 )
@@ -22,14 +22,7 @@ from tests.helpers import (
 
 def test_aggregate_session_events(spark: SparkSession) -> None:
     """aggregate_session_events returns exactly its reviewed expected rows."""
-    assert inputs.DERIVE_MARKETING_CHANNEL_REVIEWED, review_message(
-        "session_events",
-        "DERIVE_MARKETING_CHANNEL",
-    )
-    assert expected.AGGREGATE_SESSION_EVENTS_REVIEWED, review_message(
-        "sessions",
-        "AGGREGATE_SESSION_EVENTS",
-    )
+    assert review.is_reviewed("sessions"), review.state("sessions")
     df_actual = job.aggregate_session_events(
         rows_to_df(spark, inputs.SESSION_EVENTS_ROWS, schema_definitions.session_events_schema),
     )

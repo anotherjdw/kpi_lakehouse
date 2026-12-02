@@ -18,10 +18,10 @@ from kpi_lakehouse.jobs.kpi_daily_sales import (
     kpi_daily_sales_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.kpi_daily_sales import expected, inputs
 from tests.helpers import (
     column_types,
-    review_message,
     row_key,
     rows_to_df,
 )
@@ -89,11 +89,7 @@ CREATE_GROSS_MARGIN_PERCENTAGE_COLUMN_SCHEMA = StructType(
 
 def test_aggregate_daily_totals(spark: SparkSession) -> None:
     """aggregate_daily_totals returns exactly its reviewed expected rows."""
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert expected.AGGREGATE_DAILY_TOTALS_REVIEWED, review_message(
-        "kpi_daily_sales",
-        "AGGREGATE_DAILY_TOTALS",
-    )
+    assert review.is_reviewed("kpi_daily_sales"), review.state("kpi_daily_sales")
     df_actual = job.aggregate_daily_totals(
         rows_to_df(spark, inputs.FACT_ORDER_LINE_ROWS, schema_definitions.fact_order_line_schema),
     )
@@ -111,8 +107,7 @@ def test_aggregate_daily_totals(spark: SparkSession) -> None:
 
 def test_create_date_key(spark: SparkSession) -> None:
     """create_date_key returns exactly its reviewed expected rows."""
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert expected.CREATE_DATE_KEY_REVIEWED, review_message("kpi_daily_sales", "CREATE_DATE_KEY")
+    assert review.is_reviewed("kpi_daily_sales"), review.state("kpi_daily_sales")
     df_actual = job.create_date_key(
         rows_to_df(spark, expected.AGGREGATE_DAILY_TOTALS_ROWS, AGGREGATE_DAILY_TOTALS_SCHEMA),
     )
@@ -126,11 +121,7 @@ def test_create_date_key(spark: SparkSession) -> None:
 
 def test_create_average_order_value_column(spark: SparkSession) -> None:
     """create_average_order_value_column returns exactly its reviewed expected rows."""
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert expected.CREATE_AVERAGE_ORDER_VALUE_COLUMN_REVIEWED, review_message(
-        "kpi_daily_sales",
-        "CREATE_AVERAGE_ORDER_VALUE_COLUMN",
-    )
+    assert review.is_reviewed("kpi_daily_sales"), review.state("kpi_daily_sales")
     df_actual = job.create_average_order_value_column(
         rows_to_df(spark, expected.CREATE_DATE_KEY_ROWS, CREATE_DATE_KEY_SCHEMA),
     )
@@ -148,11 +139,7 @@ def test_create_average_order_value_column(spark: SparkSession) -> None:
 
 def test_create_gross_margin_percentage_column(spark: SparkSession) -> None:
     """create_gross_margin_percentage_column returns exactly its reviewed expected rows."""
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert expected.CREATE_GROSS_MARGIN_PERCENTAGE_COLUMN_REVIEWED, review_message(
-        "kpi_daily_sales",
-        "CREATE_GROSS_MARGIN_PERCENTAGE_COLUMN",
-    )
+    assert review.is_reviewed("kpi_daily_sales"), review.state("kpi_daily_sales")
     df_actual = job.create_gross_margin_percentage_column(
         rows_to_df(
             spark,
@@ -174,11 +161,7 @@ def test_create_gross_margin_percentage_column(spark: SparkSession) -> None:
 
 def test_create_cancellation_rate_column(spark: SparkSession) -> None:
     """create_cancellation_rate_column returns exactly its reviewed expected rows."""
-    assert inputs.CREATE_DATE_KEY_REVIEWED, review_message("fact_order_line", "CREATE_DATE_KEY")
-    assert expected.CREATE_CANCELLATION_RATE_COLUMN_REVIEWED, review_message(
-        "kpi_daily_sales",
-        "CREATE_CANCELLATION_RATE_COLUMN",
-    )
+    assert review.is_reviewed("kpi_daily_sales"), review.state("kpi_daily_sales")
     df_actual = job.create_cancellation_rate_column(
         rows_to_df(
             spark,

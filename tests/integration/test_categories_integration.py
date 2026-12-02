@@ -14,13 +14,12 @@ from kpi_lakehouse.jobs.categories import (
     categories_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.categories import expected, inputs
 from tests.helpers import (
     SourceFixture,
     column_types,
-    inputs_message,
     processing_dates,
-    review_message,
     row_key,
     rows_to_df,
     write_sources,
@@ -51,7 +50,7 @@ NOT_NULL_COLUMNS = [
 
 def test_read(spark: SparkSession, test_dir: Path) -> None:
     """read() loads every input row of every source, in its contract's column types."""
-    assert inputs.INPUTS_FILLED, inputs_message("categories")
+    assert review.is_reviewed("categories"), review.state("categories")
     args = job.parse_arguments(write_sources(spark, SOURCES, test_dir))
     sources = job.read(args, processing_dates(SOURCES))
     assert set(sources) == set(SOURCES)
@@ -62,11 +61,7 @@ def test_read(spark: SparkSession, test_dir: Path) -> None:
 
 def test_transform(spark: SparkSession, test_dir: Path) -> None:
     """transform() over the sources read returns the job's reviewed output rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("categories")
-    assert expected.FLATTEN_CATEGORY_TREE_REVIEWED, review_message(
-        "categories",
-        "FLATTEN_CATEGORY_TREE",
-    )
+    assert review.is_reviewed("categories"), review.state("categories")
     args = job.parse_arguments(write_sources(spark, SOURCES, test_dir))
     df_actual = job.transform(**job.read(args, processing_dates(SOURCES)))
     df_expected = rows_to_df(spark, expected.FLATTEN_CATEGORY_TREE_ROWS, OUTPUT_SCHEMA)
@@ -79,11 +74,7 @@ def test_transform(spark: SparkSession, test_dir: Path) -> None:
 
 def test_write(spark: SparkSession, test_dir: Path) -> None:
     """write() stores the reviewed output rows as parquet with the contract's column types."""
-    assert inputs.INPUTS_FILLED, inputs_message("categories")
-    assert expected.FLATTEN_CATEGORY_TREE_REVIEWED, review_message(
-        "categories",
-        "FLATTEN_CATEGORY_TREE",
-    )
+    assert review.is_reviewed("categories"), review.state("categories")
     output = rows_to_df(spark, expected.FLATTEN_CATEGORY_TREE_ROWS, OUTPUT_SCHEMA)
     job.write(output, str(test_dir))
     result = spark.read.parquet(str(test_dir))

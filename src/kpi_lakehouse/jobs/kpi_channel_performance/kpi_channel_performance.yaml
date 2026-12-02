@@ -6,6 +6,9 @@
 job:
   name: kpi_channel_performance
   description: One row per day and marketing channel, with sessions, conversions, attributed net revenue, ad spend and return on ad spend.
+  # The review of this job's test data: null until you review it, then the line that
+  # `make review JOB=kpi_channel_performance` prints. No tool writes it.
+  review: "97dde50c9ffb"
   glue:
     worker_type: G.1X
     number_of_workers: 2

@@ -1,4 +1,4 @@
-.PHONY: install test test-unit test-integration test-e2e lint format typecheck check fmt plan package clean precommit
+.PHONY: install test test-unit test-integration test-e2e lint format typecheck check fmt plan package clean precommit review
 
 # Glue 5.0 runs Python 3.11; every target uses the tools in .venv, built from it.
 PYTHON := python3.11
@@ -35,6 +35,10 @@ precommit:
 	PATH="$(CURDIR)/$(BIN):$$PATH" $(BIN)/pre-commit run --all-files
 
 check: precommit test
+
+# The review state of a job's test data, and the review: line to set: make review JOB=<job>
+review:
+	$(BIN)/python -m tests.review $(JOB)
 
 fmt:
 	terraform fmt -recursive infra/terraform/

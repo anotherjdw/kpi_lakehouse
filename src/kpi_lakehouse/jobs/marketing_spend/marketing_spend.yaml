@@ -9,6 +9,9 @@ job:
     Daily spend per campaign pulled from the advertising platforms' reporting APIs. Platforms
     restate the last three days as late clicks and invalid traffic are settled, so a
     spend_date and campaign can be reported several times; the latest reported_at wins.
+  # The review of this job's test data: null until you review it, then the line that
+  # `make review JOB=marketing_spend` prints. No tool writes it.
+  review: "ab9d1a3b660f"
   glue:
     worker_type: G.1X
     number_of_workers: 2

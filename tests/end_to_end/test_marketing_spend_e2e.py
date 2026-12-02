@@ -20,16 +20,15 @@ from kpi_lakehouse.jobs.marketing_spend import (
     marketing_spend as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.marketing_spend import expected, inputs
 from tests.helpers import (
     SourceFixture,
     column_types,
     create_catalog_table,
     fixture_dates,
-    inputs_message,
     processing_dates,
     registered_partitions,
-    review_message,
     row_key,
     rows_to_df,
     write_sources,
@@ -74,12 +73,7 @@ def test_run_end_to_end(
     spark: SparkSession, test_dir: Path, monkeypatch: pytest.MonkeyPatch, output_table: str
 ) -> None:
     """run() writes exactly the job's reviewed output rows and registers them in the table."""
-    assert inputs.INPUTS_FILLED, inputs_message("marketing_spend")
-    assert inputs.COALESCE_RATE_DATE_REVIEWED, review_message("fx_rates", "COALESCE_RATE_DATE")
-    assert expected.CONVERT_SPEND_AMOUNT_TO_EUROS_REVIEWED, review_message(
-        "marketing_spend",
-        "CONVERT_SPEND_AMOUNT_TO_EUROS",
-    )
+    assert review.is_reviewed("marketing_spend"), review.state("marketing_spend")
     dates = processing_dates(SOURCES)
     output_path = str(test_dir / "output")
     argv = [

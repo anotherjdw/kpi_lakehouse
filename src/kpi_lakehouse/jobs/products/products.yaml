@@ -6,6 +6,9 @@
 job:
   name: products
   description: Internal product catalog of the items sold.
+  # The review of this job's test data: null until you review it, then the line that
+  # `make review JOB=products` prints. No tool writes it.
+  review: "303c0709fd34"
   glue:
     worker_type: G.1X
     number_of_workers: 2

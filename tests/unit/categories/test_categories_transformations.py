@@ -11,11 +11,10 @@ from kpi_lakehouse.jobs.categories import (
     categories_transformations as job,
 )
 from kpi_lakehouse.utils.schema import schema_definitions
+from tests import review
 from tests.fixtures.categories import expected, inputs
 from tests.helpers import (
     column_types,
-    inputs_message,
-    review_message,
     row_key,
     rows_to_df,
 )
@@ -23,11 +22,7 @@ from tests.helpers import (
 
 def test_flatten_category_tree(spark: SparkSession) -> None:
     """flatten_category_tree returns exactly its reviewed expected rows."""
-    assert inputs.INPUTS_FILLED, inputs_message("categories")
-    assert expected.FLATTEN_CATEGORY_TREE_REVIEWED, review_message(
-        "categories",
-        "FLATTEN_CATEGORY_TREE",
-    )
+    assert review.is_reviewed("categories"), review.state("categories")
     df_actual = job.flatten_category_tree(
         rows_to_df(spark, inputs.CATEGORIES_ROWS, schema_definitions.categories_raw_schema),
     )
