@@ -8,7 +8,7 @@ job:
   description: One row per calendar month and level 1 category, with units sold, units returned, net refunds and return rate.
   # The review of this job's test data: null until you review it, then the line that
   # `make review JOB=kpi_return_rate` prints. No tool writes it.
-  review: "14bede274fc1"
+  review: "2a35d8d2c57e"
   glue:
     worker_type: G.1X
     number_of_workers: 2
@@ -46,31 +46,15 @@ job:
       depends_on: [join category data to fact_order_line]
       output:
         grain_change: false
-    - name: create month column
-      description: Create a month column, where month = first date of the calendar month, e.g. if the order_date is 2026-02-16, the value of the month column will be 2026-02-01
+    - name: aggregate daily returns
+      description: >
+          Group by date and category_id_level_1, and aggregate as follows: units_sold is the sum of quantity; units_returned is the sum of returned_quantity; net_refunds_eur is the sum of refund_net_eur.
       inputs: [filter completed orders]
       depends_on: [filter completed orders]
       output:
-        grain_change: false
-        columns:
-          - name: month
-            type: date
-            required: true
-    - name: filter complete months
-      description: Keep the rows whose month is later than or equal to the earliest order_date in the entire DataFrame, so a month the lookback only partly covers is left out.
-      inputs: [create month column]
-      depends_on: [create month column]
-      output:
-        grain_change: false
-    - name: aggregate monthly returns
-      description: >
-          Group by month and category_id_level_1, and aggregate as follows: units_sold is the sum of quantity; units_returned is the sum of returned_quantity; net_refunds_eur is the sum of refund_net_eur.
-      inputs: [filter complete months]
-      depends_on: [filter complete months]
-      output:
         grain_change: true
         columns:
-          - name: month
+          - name: date
             type: date
             required: true
           - name: category_id_level_1
@@ -87,8 +71,8 @@ job:
             required: true
     - name: create return rate column
       description: Create a return rate column, where return_rate = units_returned / units_sold; null when units_sold is 0.
-      inputs: [aggregate monthly returns]
-      depends_on: [aggregate monthly returns]
+      inputs: [aggregate daily returns]
+      depends_on: [aggregate daily returns]
       output:
         grain_change: false
         columns:
@@ -96,7 +80,7 @@ job:
             type: decimal(5,4)
             required: false
     - name: create is_final column
-      description: Create an is_final column. Take max(order_date) from filter completed orders as a single value, and cross join it onto every row of create return rate column. is_final is true when max(order_date) is more than 45 days after the last day of month, otherwise false. Drop the max(order_date) column after creating is_final.
+      description: Create an is_final column. Take max(order_date) from filter completed orders as a single value, and cross join it onto every row of create return rate column. is_final is true when max(order_date) is more than 45 days after the last day of month (e.g. if the order_date is 2026-02-16, the value of the month column will be 2026-02-01), otherwise false. Drop the max(order_date) column after creating is_final.
       inputs: [create return rate column, filter completed orders]
       depends_on: [create return rate column, filter completed orders]
       output:
