@@ -17,9 +17,9 @@ from kpi_lakehouse.jobs.marketing_spend import (
 )
 from kpi_lakehouse.utils.schema import schema_definitions
 from tests import review
-from tests.fixtures.marketing_spend import expected, inputs
+from tests.fixtures.marketing_spend import expected
+from tests.fixtures.marketing_spend.sources import SOURCES
 from tests.helpers import (
-    SourceFixture,
     column_types,
     create_catalog_table,
     fixture_dates,
@@ -29,24 +29,6 @@ from tests.helpers import (
     rows_to_df,
     write_sources,
 )
-
-# How the job reads each source, and the input rows the tests write for it.
-SOURCES = {
-    "marketing_spend": SourceFixture(
-        argument="MARKETING_SPEND_INPUT_PATH",
-        rows=inputs.MARKETING_SPEND_ROWS,
-        schema=schema_definitions.marketing_spend_raw_schema,
-        file_format="jsonl",
-        partition_key="spend_date",
-    ),
-    "fx_rates": SourceFixture(
-        argument="FX_RATES_INPUT_PATH",
-        rows=inputs.FX_RATES_ROWS,
-        schema=schema_definitions.fx_rates_schema,
-        file_format="parquet",
-        partition_key="rate_date",
-    ),
-}
 
 OUTPUT_SCHEMA = schema_definitions.marketing_spend_schema
 

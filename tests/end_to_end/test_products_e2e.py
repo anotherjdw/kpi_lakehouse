@@ -21,9 +21,9 @@ from kpi_lakehouse.jobs.products import (
 )
 from kpi_lakehouse.utils.schema import schema_definitions
 from tests import review
-from tests.fixtures.products import expected, inputs
+from tests.fixtures.products import expected
+from tests.fixtures.products.sources import SOURCES
 from tests.helpers import (
-    SourceFixture,
     column_types,
     create_catalog_table,
     fixture_dates,
@@ -33,17 +33,6 @@ from tests.helpers import (
     rows_to_df,
     write_sources,
 )
-
-# How the job reads each source, and the input rows the test writes for it.
-SOURCES = {
-    "products": SourceFixture(
-        argument="PRODUCTS_INPUT_PATH",
-        rows=inputs.PRODUCTS_ROWS,
-        schema=schema_definitions.products_raw_schema,
-        file_format="jsonl",
-        partition_key="snapshot_date",
-    ),
-}
 
 OUTPUT_SCHEMA = schema_definitions.products_schema
 

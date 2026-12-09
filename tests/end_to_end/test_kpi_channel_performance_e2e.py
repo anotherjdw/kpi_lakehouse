@@ -21,9 +21,9 @@ from kpi_lakehouse.jobs.kpi_channel_performance import (
 )
 from kpi_lakehouse.utils.schema import schema_definitions
 from tests import review
-from tests.fixtures.kpi_channel_performance import expected, inputs
+from tests.fixtures.kpi_channel_performance import expected
+from tests.fixtures.kpi_channel_performance.sources import SOURCES
 from tests.helpers import (
-    SourceFixture,
     column_types,
     create_catalog_table,
     fixture_dates,
@@ -33,31 +33,6 @@ from tests.helpers import (
     rows_to_df,
     write_sources,
 )
-
-# How the job reads each source, and the input rows the test writes for it.
-SOURCES = {
-    "fact_session": SourceFixture(
-        argument="FACT_SESSION_INPUT_PATH",
-        rows=inputs.FACT_SESSION_ROWS,
-        schema=schema_definitions.fact_session_schema,
-        file_format="parquet",
-        partition_key="event_date",
-    ),
-    "fact_order_line": SourceFixture(
-        argument="FACT_ORDER_LINE_INPUT_PATH",
-        rows=inputs.FACT_ORDER_LINE_ROWS,
-        schema=schema_definitions.fact_order_line_schema,
-        file_format="parquet",
-        partition_key="order_date",
-    ),
-    "marketing_spend": SourceFixture(
-        argument="MARKETING_SPEND_INPUT_PATH",
-        rows=inputs.MARKETING_SPEND_ROWS,
-        schema=schema_definitions.marketing_spend_schema,
-        file_format="parquet",
-        partition_key="spend_date",
-    ),
-}
 
 OUTPUT_SCHEMA = schema_definitions.kpi_channel_performance_schema
 

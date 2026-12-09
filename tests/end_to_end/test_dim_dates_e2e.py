@@ -17,25 +17,14 @@ from kpi_lakehouse.jobs.dim_dates import (
 )
 from kpi_lakehouse.utils.schema import schema_definitions
 from tests import review
-from tests.fixtures.dim_dates import expected, inputs
+from tests.fixtures.dim_dates import expected
+from tests.fixtures.dim_dates.sources import SOURCES
 from tests.helpers import (
-    SourceFixture,
     column_types,
     row_key,
     rows_to_df,
     write_sources,
 )
-
-# How the job reads each source, and the input rows the test writes for it.
-SOURCES = {
-    "dates": SourceFixture(
-        argument="DATES_INPUT_PATH",
-        rows=inputs.DATES_ROWS,
-        schema=schema_definitions.dates_schema,
-        file_format="jsonl",
-        partition_key=None,
-    ),
-}
 
 OUTPUT_SCHEMA = schema_definitions.dim_dates_schema
 

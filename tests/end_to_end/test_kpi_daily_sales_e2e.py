@@ -21,9 +21,9 @@ from kpi_lakehouse.jobs.kpi_daily_sales import (
 )
 from kpi_lakehouse.utils.schema import schema_definitions
 from tests import review
-from tests.fixtures.kpi_daily_sales import expected, inputs
+from tests.fixtures.kpi_daily_sales import expected
+from tests.fixtures.kpi_daily_sales.sources import SOURCES
 from tests.helpers import (
-    SourceFixture,
     column_types,
     create_catalog_table,
     fixture_dates,
@@ -33,17 +33,6 @@ from tests.helpers import (
     rows_to_df,
     write_sources,
 )
-
-# How the job reads each source, and the input rows the test writes for it.
-SOURCES = {
-    "fact_order_line": SourceFixture(
-        argument="FACT_ORDER_LINE_INPUT_PATH",
-        rows=inputs.FACT_ORDER_LINE_ROWS,
-        schema=schema_definitions.fact_order_line_schema,
-        file_format="parquet",
-        partition_key="order_date",
-    ),
-}
 
 OUTPUT_SCHEMA = schema_definitions.kpi_daily_sales_schema
 

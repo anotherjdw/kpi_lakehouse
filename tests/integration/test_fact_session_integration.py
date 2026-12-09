@@ -17,9 +17,9 @@ from kpi_lakehouse.jobs.fact_session import (
 )
 from kpi_lakehouse.utils.schema import schema_definitions
 from tests import review
-from tests.fixtures.fact_session import expected, inputs
+from tests.fixtures.fact_session import expected
+from tests.fixtures.fact_session.sources import SOURCES
 from tests.helpers import (
-    SourceFixture,
     column_types,
     create_catalog_table,
     fixture_dates,
@@ -29,24 +29,6 @@ from tests.helpers import (
     rows_to_df,
     write_sources,
 )
-
-# How the job reads each source, and the input rows the tests write for it.
-SOURCES = {
-    "sessions": SourceFixture(
-        argument="SESSIONS_INPUT_PATH",
-        rows=inputs.SESSIONS_ROWS,
-        schema=schema_definitions.sessions_schema,
-        file_format="parquet",
-        partition_key="event_date",
-    ),
-    "dim_customer": SourceFixture(
-        argument="DIM_CUSTOMER_INPUT_PATH",
-        rows=inputs.DIM_CUSTOMER_ROWS,
-        schema=schema_definitions.dim_customer_schema,
-        file_format="parquet",
-        partition_key="valid_from",
-    ),
-}
 
 OUTPUT_SCHEMA = schema_definitions.fact_session_schema
 

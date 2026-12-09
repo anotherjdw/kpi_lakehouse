@@ -17,9 +17,9 @@ from kpi_lakehouse.jobs.order_items import (
 )
 from kpi_lakehouse.utils.schema import schema_definitions
 from tests import review
-from tests.fixtures.order_items import expected, inputs
+from tests.fixtures.order_items import expected
+from tests.fixtures.order_items.sources import SOURCES
 from tests.helpers import (
-    SourceFixture,
     column_types,
     create_catalog_table,
     fixture_dates,
@@ -29,24 +29,6 @@ from tests.helpers import (
     rows_to_df,
     write_sources,
 )
-
-# How the job reads each source, and the input rows the tests write for it.
-SOURCES = {
-    "order_items": SourceFixture(
-        argument="ORDER_ITEMS_INPUT_PATH",
-        rows=inputs.ORDER_ITEMS_ROWS,
-        schema=schema_definitions.order_items_raw_schema,
-        file_format="jsonl",
-        partition_key="order_date",
-    ),
-    "orders": SourceFixture(
-        argument="ORDERS_INPUT_PATH",
-        rows=inputs.ORDERS_ROWS,
-        schema=schema_definitions.orders_schema,
-        file_format="parquet",
-        partition_key="order_date",
-    ),
-}
 
 OUTPUT_SCHEMA = schema_definitions.order_items_schema
 

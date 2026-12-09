@@ -20,9 +20,9 @@ from kpi_lakehouse.jobs.orders import (
 from kpi_lakehouse.utils.schema import schema_definitions
 from kpi_lakehouse.utils.spark import spark_session
 from tests import review
-from tests.fixtures.orders import expected, inputs
+from tests.fixtures.orders import expected
+from tests.fixtures.orders.sources import SOURCES
 from tests.helpers import (
-    SourceFixture,
     column_types,
     create_catalog_table,
     fixture_dates,
@@ -32,24 +32,6 @@ from tests.helpers import (
     rows_to_df,
     write_sources,
 )
-
-# How the job reads each source, and the input rows the tests write for it.
-SOURCES = {
-    "orders": SourceFixture(
-        argument="ORDERS_INPUT_PATH",
-        rows=inputs.ORDERS_ROWS,
-        schema=schema_definitions.orders_raw_schema,
-        file_format="jsonl",
-        partition_key="export_date",
-    ),
-    "fx_rates": SourceFixture(
-        argument="FX_RATES_INPUT_PATH",
-        rows=inputs.FX_RATES_ROWS,
-        schema=schema_definitions.fx_rates_schema,
-        file_format="parquet",
-        partition_key="rate_date",
-    ),
-}
 
 OUTPUT_SCHEMA = schema_definitions.orders_schema
 
