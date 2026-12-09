@@ -18,9 +18,13 @@ variable "github_repo" {
 }
 
 variable "environment" {
-  description = "Deployment environment; must match the GitHub Environment that gates the apply job and the ci.yml 'environment:' value."
+  description = "Deployment environment, dev or prod; must match the GitHub Environment the CI jobs bind and the state key given at init. No default, so a plan against dev's state never builds prod's roles."
   type        = string
-  default     = "prod"
+
+  validation {
+    condition     = contains(["dev", "prod"], var.environment)
+    error_message = "environment must be dev or prod."
+  }
 }
 
 variable "tfstate_bucket" {

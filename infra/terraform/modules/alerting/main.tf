@@ -274,7 +274,13 @@ resource "aws_s3_bucket_notification" "landings" {
   eventbridge = true
 }
 
+# The log group and its resource policy exist only while a source has an alarm: an account
+# holds at most 10 log resource policies per region, and an environment without landing
+# alarms (dev) then needs no permission on log resource policies, which IAM can't narrow to
+# one environment.
 resource "aws_cloudwatch_log_group" "landings" {
+  count = length(local.landing_buckets) > 0 ? 1 : 0
+
   name              = "/aws/events/${var.name_prefix}-landings"
   retention_in_days = 14
   tags              = local.common_tags
@@ -282,11 +288,13 @@ resource "aws_cloudwatch_log_group" "landings" {
 
 # Lets EventBridge write the events to the log group.
 data "aws_iam_policy_document" "landings_log_group" {
+  count = length(local.landing_buckets) > 0 ? 1 : 0
+
   statement {
     sid       = "EventBridgeWrite"
     effect    = "Allow"
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-    resources = ["${aws_cloudwatch_log_group.landings.arn}:*"]
+    resources = ["${aws_cloudwatch_log_group.landings[0].arn}:*"]
     principals {
       type        = "Service"
       identifiers = ["events.amazonaws.com", "delivery.logs.amazonaws.com"]
@@ -295,8 +303,10 @@ data "aws_iam_policy_document" "landings_log_group" {
 }
 
 resource "aws_cloudwatch_log_resource_policy" "landings" {
+  count = length(local.landing_buckets) > 0 ? 1 : 0
+
   policy_name     = "${var.name_prefix}-landings"
-  policy_document = data.aws_iam_policy_document.landings_log_group.json
+  policy_document = data.aws_iam_policy_document.landings_log_group[0].json
 }
 
 resource "aws_cloudwatch_event_rule" "landings" {
@@ -320,7 +330,7 @@ resource "aws_cloudwatch_event_target" "landings" {
   count = length(local.landing_buckets) > 0 ? 1 : 0
 
   rule = aws_cloudwatch_event_rule.landings[0].name
-  arn  = aws_cloudwatch_log_group.landings.arn
+  arn  = aws_cloudwatch_log_group.landings[0].arn
 }
 
 # Any new object under the source's folder counts, whatever its partition. The events are
@@ -330,7 +340,7 @@ resource "aws_cloudwatch_log_metric_filter" "landed_files" {
   for_each = var.landing_alarms
 
   name           = "${var.name_prefix}-${each.key}-landed-files"
-  log_group_name = aws_cloudwatch_log_group.landings.name
+  log_group_name = aws_cloudwatch_log_group.landings[0].name
   pattern        = "{ $.detail.object.key = \"${each.key}/*\" }"
 
   metric_transformation {
@@ -360,4 +370,16 @@ resource "aws_cloudwatch_metric_alarm" "missed_landing" {
   ok_actions    = [aws_sns_topic.alerts.arn]
 
   tags = local.common_tags
+}
+
+# The landings log group and its resource policy existed before they were counted: prod's
+# instances are kept at index 0, not replaced.
+moved {
+  from = aws_cloudwatch_log_group.landings
+  to   = aws_cloudwatch_log_group.landings[0]
+}
+
+moved {
+  from = aws_cloudwatch_log_resource_policy.landings
+  to   = aws_cloudwatch_log_resource_policy.landings[0]
 }

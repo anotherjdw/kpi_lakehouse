@@ -119,6 +119,30 @@ def write_seed(jobs: list[str], root: Path) -> None:
     spark.stop()
 
 
+def stop_leftover_runs(glue: Any, jobs: list[str], glue_jobs: Mapping[str, str]) -> None:
+    """Stop the runs an earlier dev run left going, and wait until they have ended.
+
+    A dev run cancelled in GitHub Actions, or past its time limit there, leaves its Glue runs
+    going. They would still be reading seed/<job>/ and writing seed/<job>/output/ while this
+    run replaces both, so they are stopped before anything is uploaded. In dev nothing else
+    starts a job: schedules are off, and a conditional trigger only fires after a run that a
+    trigger started.
+    """
+
+    def going(job: str) -> list[str]:
+        pages = glue.get_paginator("get_job_runs").paginate(JobName=glue_jobs[job])
+        runs = [run for page in pages for run in page["JobRuns"]]
+        return [run["Id"] for run in runs if run["JobRunState"] in RUNNING_STATES]
+
+    stopping = {job: ids for job in jobs if (ids := going(job))}
+    for job, ids in stopping.items():
+        print(f"Stopping {len(ids)} run(s) of {job} left by an earlier dev run.")
+        glue.batch_stop_job_run(JobName=glue_jobs[job], JobRunIds=ids)
+    while stopping:
+        time.sleep(POLL_SECONDS)
+        stopping = {job: ids for job in stopping if (ids := going(job))}
+
+
 def upload_seed(jobs: list[str], root: Path, bucket: str) -> None:
     """Replace each job's seed folder in S3 with what was written locally.
 
@@ -260,8 +284,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{len(jobs)} jobs.")
         return 0
 
-    upload_seed(jobs, root, args.scripts_bucket)
     glue = boto3.client("glue")
+    stop_leftover_runs(glue, jobs, glue_jobs)
+    upload_seed(jobs, root, args.scripts_bucket)
     results = wait_for_runs(glue, glue_jobs, start_runs(glue, jobs, glue_jobs, args.scripts_bucket))
 
     table = report(results)

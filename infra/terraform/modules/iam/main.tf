@@ -12,6 +12,12 @@ locals {
     Environment = var.environment
     ManagedBy   = "terraform"
   })
+
+  # The permissions boundary every role here carries: the most a role may do in this
+  # environment, whatever its policies say. The bootstrap creates it under this name
+  # (bootstrap/main.tf, aws_iam_policy.boundary), and the deploy role may create or change a
+  # role only with it.
+  permissions_boundary = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:policy/${var.name_prefix}-cicd-boundary"
 }
 
 data "aws_iam_policy_document" "glue_assume" {
@@ -25,9 +31,10 @@ data "aws_iam_policy_document" "glue_assume" {
 }
 
 resource "aws_iam_role" "glue_execution" {
-  name               = "${var.name_prefix}-glue-execution"
-  assume_role_policy = data.aws_iam_policy_document.glue_assume.json
-  tags               = local.common_tags
+  name                 = "${var.name_prefix}-glue-execution"
+  assume_role_policy   = data.aws_iam_policy_document.glue_assume.json
+  permissions_boundary = local.permissions_boundary
+  tags                 = local.common_tags
 }
 
 resource "aws_iam_role_policy_attachment" "glue_service" {
@@ -142,9 +149,10 @@ data "aws_iam_policy_document" "lambda_assume" {
 resource "aws_iam_role" "extract" {
   count = var.ingestion_enabled ? 1 : 0
 
-  name               = "${var.name_prefix}-shop-sim-extract"
-  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
-  tags               = local.common_tags
+  name                 = "${var.name_prefix}-shop-sim-extract"
+  assume_role_policy   = data.aws_iam_policy_document.lambda_assume.json
+  permissions_boundary = local.permissions_boundary
+  tags                 = local.common_tags
 }
 
 # Counted too: it puts db_cluster_resource_id into a string, which fails while that is null.
@@ -202,9 +210,10 @@ data "aws_iam_policy_document" "scheduler_assume_role" {
 resource "aws_iam_role" "extract_scheduler" {
   count = var.ingestion_enabled ? 1 : 0
 
-  name               = "${var.name_prefix}-shop-sim-extract-scheduler"
-  assume_role_policy = data.aws_iam_policy_document.scheduler_assume_role.json
-  tags               = local.common_tags
+  name                 = "${var.name_prefix}-shop-sim-extract-scheduler"
+  assume_role_policy   = data.aws_iam_policy_document.scheduler_assume_role.json
+  permissions_boundary = local.permissions_boundary
+  tags                 = local.common_tags
 }
 
 data "aws_iam_policy_document" "extract_scheduler_invoke" {
