@@ -5,6 +5,7 @@
 #   preprocessed, processed → read-write (ETL output layers)
 #   scripts    → read-only (Glue fetches its own script at job startup),
 #                plus write under temp/ (the jobs' --TempDir, for shuffle and spill)
+#                and under seed/ (a dev run's output, environments spec R3)
 
 locals {
   common_tags = merge(var.tags, {
@@ -73,10 +74,13 @@ data "aws_iam_policy_document" "s3_access" {
   }
 
   statement {
-    sid       = "ScriptsTempWrite"
-    effect    = "Allow"
-    actions   = ["s3:PutObject", "s3:DeleteObject"]
-    resources = ["${var.scripts_bucket_arn}/temp/*"]
+    sid     = "ScriptsTempWrite"
+    effect  = "Allow"
+    actions = ["s3:PutObject", "s3:DeleteObject"]
+    resources = [
+      "${var.scripts_bucket_arn}/temp/*",
+      "${var.scripts_bucket_arn}/seed/*",
+    ]
   }
 }
 
@@ -136,12 +140,17 @@ data "aws_iam_policy_document" "lambda_assume" {
 }
 
 resource "aws_iam_role" "extract" {
+  count = var.ingestion_enabled ? 1 : 0
+
   name               = "${var.name_prefix}-shop-sim-extract"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
   tags               = local.common_tags
 }
 
+# Counted too: it puts db_cluster_resource_id into a string, which fails while that is null.
 data "aws_iam_policy_document" "extract" {
+  count = var.ingestion_enabled ? 1 : 0
+
   statement {
     actions = ["rds-db:connect"]
     resources = [
@@ -155,18 +164,24 @@ data "aws_iam_policy_document" "extract" {
 }
 
 resource "aws_iam_role_policy" "extract" {
+  count = var.ingestion_enabled ? 1 : 0
+
   name   = "shop-sim-extract"
-  role   = aws_iam_role.extract.id
-  policy = data.aws_iam_policy_document.extract.json
+  role   = aws_iam_role.extract[0].id
+  policy = data.aws_iam_policy_document.extract[0].json
 }
 
 resource "aws_iam_role_policy_attachment" "extract_lambda_basic" {
-  role       = aws_iam_role.extract.name
+  count = var.ingestion_enabled ? 1 : 0
+
+  role       = aws_iam_role.extract[0].name
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 }
 
 resource "aws_iam_role_policy_attachment" "extract_vpc" {
-  role       = aws_iam_role.extract.name
+  count = var.ingestion_enabled ? 1 : 0
+
+  role       = aws_iam_role.extract[0].name
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
 }
 
@@ -185,6 +200,8 @@ data "aws_iam_policy_document" "scheduler_assume_role" {
 }
 
 resource "aws_iam_role" "extract_scheduler" {
+  count = var.ingestion_enabled ? 1 : 0
+
   name               = "${var.name_prefix}-shop-sim-extract-scheduler"
   assume_role_policy = data.aws_iam_policy_document.scheduler_assume_role.json
   tags               = local.common_tags
@@ -198,7 +215,44 @@ data "aws_iam_policy_document" "extract_scheduler_invoke" {
 }
 
 resource "aws_iam_role_policy" "extract_scheduler_invoke" {
+  count = var.ingestion_enabled ? 1 : 0
+
   name   = "shop-sim-extract-invoke"
-  role   = aws_iam_role.extract_scheduler.id
+  role   = aws_iam_role.extract_scheduler[0].id
   policy = data.aws_iam_policy_document.extract_scheduler_invoke.json
+}
+
+# ---------------------------------------------------------------------------
+# The extract resources existed before the ingestion switch gave them a count:
+# prod's instances are kept at index 0, not replaced.
+# ---------------------------------------------------------------------------
+
+moved {
+  from = aws_iam_role.extract
+  to   = aws_iam_role.extract[0]
+}
+
+moved {
+  from = aws_iam_role_policy.extract
+  to   = aws_iam_role_policy.extract[0]
+}
+
+moved {
+  from = aws_iam_role_policy_attachment.extract_lambda_basic
+  to   = aws_iam_role_policy_attachment.extract_lambda_basic[0]
+}
+
+moved {
+  from = aws_iam_role_policy_attachment.extract_vpc
+  to   = aws_iam_role_policy_attachment.extract_vpc[0]
+}
+
+moved {
+  from = aws_iam_role.extract_scheduler
+  to   = aws_iam_role.extract_scheduler[0]
+}
+
+moved {
+  from = aws_iam_role_policy.extract_scheduler_invoke
+  to   = aws_iam_role_policy.extract_scheduler_invoke[0]
 }

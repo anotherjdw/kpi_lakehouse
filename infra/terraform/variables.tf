@@ -54,13 +54,15 @@ variable "tags" {
 }
 
 variable "db_cluster_resource_id" {
-  description = "Resource ID of the shop's Aurora cluster (starts with cluster-), for the extract's rds-db:connect permission."
+  description = "Resource ID of the shop's Aurora cluster (starts with cluster-), for the extract's rds-db:connect permission. Needed only when ingestion_enabled is true."
   type        = string
+  default     = null
 }
 
 variable "db_host" {
-  description = "Writer endpoint of the shop's Aurora cluster, which the extract Lambda reads from."
+  description = "Writer endpoint of the shop's Aurora cluster, which the extract Lambda reads from. Needed only when ingestion_enabled is true."
   type        = string
+  default     = null
 }
 
 # Not in env.tfvars, since this repository is public: CI passes it from the ALERT_EMAIL
@@ -69,4 +71,24 @@ variable "alert_email" {
   description = "Email addresses subscribed to the alert topic, one subscription each."
   type        = list(string)
   sensitive   = true
+}
+
+variable "schedules_enabled" {
+  description = "Whether the Glue workflows' scheduled triggers are enabled. False in dev: the triggers exist but nothing runs on a clock."
+  type        = bool
+}
+
+variable "alerts_enabled" {
+  description = "Whether the environment alerts: email subscriptions to the alert topic, the alarms, and --ALERT_TOPIC_ARN on every Glue job. False in dev, where a failed run is reported on the pull request."
+  type        = bool
+}
+
+variable "data_expiry_days" {
+  description = "Days after which every object in the project's buckets expires, seed/ in the scripts bucket included. Null keeps objects. 7 in dev, null in prod."
+  type        = number
+}
+
+variable "ingestion_enabled" {
+  description = "Whether the shop extract exists: its Lambda function, schedule, IAM roles and ingestion alarm. False in dev, whose input rows come from the seed step instead."
+  type        = bool
 }

@@ -62,6 +62,11 @@ variable "tags" {
 }
 
 variable "alert_topic_arn" {
-  description = "ARN of the alert topic, passed to every job as --ALERT_TOPIC_ARN"
+  description = "ARN of the alert topic, passed to every job as --ALERT_TOPIC_ARN. Null in an environment without alerts, where no job gets the argument and none publishes."
   type        = string
+}
+
+variable "schedules_enabled" {
+  description = "Whether each workflow's scheduled trigger is enabled. A disabled trigger exists but never starts its workflow."
+  type        = bool
 }

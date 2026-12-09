@@ -17,9 +17,10 @@ terraform {
     }
   }
 
+  # The state key is given per environment at init, since a backend block can't read variables:
+  #   terraform init -backend-config="key=kpi_lakehouse/<env>/bootstrap/terraform.tfstate"
   backend "s3" {
     bucket       = "kpi-lakehouse-tfstate"
-    key          = "kpi_lakehouse/bootstrap/terraform.tfstate"
     region       = "eu-central-1"
     encrypt      = true
     use_lockfile = true

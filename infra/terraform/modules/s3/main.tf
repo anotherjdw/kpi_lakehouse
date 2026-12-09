@@ -66,5 +66,11 @@ resource "aws_s3_bucket_lifecycle_configuration" "medallion" {
     noncurrent_version_expiration {
       noncurrent_days = var.noncurrent_version_expiration_days
     }
+    dynamic "expiration" {
+      for_each = var.data_expiry_days == null ? [] : [var.data_expiry_days]
+      content {
+        days = expiration.value
+      }
+    }
   }
 }

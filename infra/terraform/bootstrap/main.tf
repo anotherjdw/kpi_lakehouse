@@ -19,11 +19,17 @@ locals {
 
   scripts_bucket = var.scripts_bucket_name != "" ? var.scripts_bucket_name : "${local.bucket_prefix}-scripts"
 
-  # State objects for this data product (both the main stack's key and this
-  # bootstrap root's key live under <data_product>/), including their
-  # ".tflock" lock objects created by the S3-native backend lock.
+  # State objects for this environment of the data product (its main stack's key and
+  # this bootstrap root's key both live under <data_product>/<environment>/), including
+  # their ".tflock" lock objects created by the S3-native backend lock.
   state_bucket_arn  = "arn:aws:s3:::${var.tfstate_bucket}"
-  state_objects_arn = "arn:aws:s3:::${var.tfstate_bucket}/${var.data_product}/*"
+  state_objects_arn = "arn:aws:s3:::${var.tfstate_bucket}/${var.data_product}/${var.environment}/*"
+
+  # The account's shared resources, the GitHub OIDC provider and the CloudTrail trail, exist
+  # once per account: prod's bootstrap creates them, dev's reads the provider and leaves the
+  # trail alone (environments spec R1).
+  is_prod                  = var.environment == "prod"
+  github_oidc_provider_arn = local.is_prod ? aws_iam_openid_connect_provider.github[0].arn : data.aws_iam_openid_connect_provider.github[0].arn
 
   # Main-stack resources, scoped by the shared name prefix.
   account_id        = data.aws_caller_identity.current.account_id
@@ -69,13 +75,24 @@ locals {
 # ---------------------------------------------------------------------------
 
 data "tls_certificate" "github" {
+  count = local.is_prod ? 1 : 0
+
   url = "https://token.actions.githubusercontent.com/.well-known/openid-configuration"
 }
 
 resource "aws_iam_openid_connect_provider" "github" {
+  count = local.is_prod ? 1 : 0
+
   url             = "https://token.actions.githubusercontent.com"
   client_id_list  = ["sts.amazonaws.com"]
-  thumbprint_list = [data.tls_certificate.github.certificates[0].sha1_fingerprint]
+  thumbprint_list = [data.tls_certificate.github[0].certificates[0].sha1_fingerprint]
+}
+
+# dev reads the provider prod created, instead of importing it into a second state.
+data "aws_iam_openid_connect_provider" "github" {
+  count = local.is_prod ? 0 : 1
+
+  url = "https://token.actions.githubusercontent.com"
 }
 
 # ---------------------------------------------------------------------------
@@ -89,7 +106,7 @@ data "aws_iam_policy_document" "plan_trust" {
 
     principals {
       type        = "Federated"
-      identifiers = [aws_iam_openid_connect_provider.github.arn]
+      identifiers = [local.github_oidc_provider_arn]
     }
 
     condition {
@@ -101,12 +118,17 @@ data "aws_iam_policy_document" "plan_trust" {
     condition {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
-      values = [
-        "repo:${var.github_repo}:pull_request",
-        "repo:${var.github_repo}:ref:refs/heads/main",
-        "repo:${local.github_repo_immutable}:pull_request",
-        "repo:${local.github_repo_immutable}:ref:refs/heads/main",
-      ]
+      values = concat(
+        [
+          "repo:${var.github_repo}:environment:${var.environment}",
+          "repo:${local.github_repo_immutable}:environment:${var.environment}",
+        ],
+        # prod's plan also runs, read-only, on pull requests, outside any Environment.
+        local.is_prod ? [
+          "repo:${var.github_repo}:pull_request",
+          "repo:${local.github_repo_immutable}:pull_request",
+        ] : [],
+      )
     }
   }
 }
@@ -118,7 +140,7 @@ data "aws_iam_policy_document" "deploy_trust" {
 
     principals {
       type        = "Federated"
-      identifiers = [aws_iam_openid_connect_provider.github.arn]
+      identifiers = [local.github_oidc_provider_arn]
     }
 
     condition {
@@ -146,7 +168,7 @@ data "aws_iam_policy_document" "scripts_trust" {
 
     principals {
       type        = "Federated"
-      identifiers = [aws_iam_openid_connect_provider.github.arn]
+      identifiers = [local.github_oidc_provider_arn]
     }
 
     condition {
@@ -159,8 +181,8 @@ data "aws_iam_policy_document" "scripts_trust" {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
       values = [
-        "repo:${var.github_repo}:ref:refs/heads/main",
-        "repo:${local.github_repo_immutable}:ref:refs/heads/main",
+        "repo:${var.github_repo}:environment:${var.environment}",
+        "repo:${local.github_repo_immutable}:environment:${var.environment}",
       ]
     }
   }
@@ -569,12 +591,16 @@ data "aws_iam_policy_document" "scripts_permissions" {
 # It logs management events that change something (WriteOnly), in this region only.
 
 resource "aws_s3_bucket" "trail" {
+  count = local.is_prod ? 1 : 0
+
   bucket = local.trail_bucket
   tags   = { Component = "cloudtrail" }
 }
 
 resource "aws_s3_bucket_public_access_block" "trail" {
-  bucket                  = aws_s3_bucket.trail.id
+  count = local.is_prod ? 1 : 0
+
+  bucket                  = aws_s3_bucket.trail[0].id
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
@@ -582,7 +608,9 @@ resource "aws_s3_bucket_public_access_block" "trail" {
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "trail" {
-  bucket = aws_s3_bucket.trail.id
+  count = local.is_prod ? 1 : 0
+
+  bucket = aws_s3_bucket.trail[0].id
 
   rule {
     id     = "expire-logs"
@@ -595,6 +623,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "trail" {
 }
 
 data "aws_iam_policy_document" "trail_bucket" {
+  count = local.is_prod ? 1 : 0
+
   statement {
     sid    = "CloudTrailAclCheck"
     effect = "Allow"
@@ -603,7 +633,7 @@ data "aws_iam_policy_document" "trail_bucket" {
       identifiers = ["cloudtrail.amazonaws.com"]
     }
     actions   = ["s3:GetBucketAcl"]
-    resources = [aws_s3_bucket.trail.arn]
+    resources = [aws_s3_bucket.trail[0].arn]
     condition {
       test     = "StringEquals"
       values   = [local.trail_arn]
@@ -619,7 +649,7 @@ data "aws_iam_policy_document" "trail_bucket" {
       identifiers = ["cloudtrail.amazonaws.com"]
     }
     actions   = ["s3:PutObject"]
-    resources = ["${aws_s3_bucket.trail.arn}/AWSLogs/${local.account_id}/*"]
+    resources = ["${aws_s3_bucket.trail[0].arn}/AWSLogs/${local.account_id}/*"]
     condition {
       test     = "StringEquals"
       values   = ["bucket-owner-full-control"]
@@ -634,13 +664,17 @@ data "aws_iam_policy_document" "trail_bucket" {
 }
 
 resource "aws_s3_bucket_policy" "trail" {
-  bucket = aws_s3_bucket.trail.id
-  policy = data.aws_iam_policy_document.trail_bucket.json
+  count = local.is_prod ? 1 : 0
+
+  bucket = aws_s3_bucket.trail[0].id
+  policy = data.aws_iam_policy_document.trail_bucket[0].json
 }
 
 resource "aws_cloudtrail" "management" {
+  count = local.is_prod ? 1 : 0
+
   name                  = local.trail_name
-  s3_bucket_name        = aws_s3_bucket.trail.id
+  s3_bucket_name        = aws_s3_bucket.trail[0].id
   is_multi_region_trail = false
 
   event_selector {
@@ -690,4 +724,39 @@ resource "aws_iam_role_policy" "scripts" {
   name   = "${local.name_prefix}-cicd-scripts"
   role   = aws_iam_role.scripts.id
   policy = data.aws_iam_policy_document.scripts_permissions.json
+}
+
+# ---------------------------------------------------------------------------
+# The OIDC provider and the trail existed before dev's bootstrap gave them a count:
+# prod's instances are kept at index 0, not replaced.
+# ---------------------------------------------------------------------------
+
+moved {
+  from = aws_iam_openid_connect_provider.github
+  to   = aws_iam_openid_connect_provider.github[0]
+}
+
+moved {
+  from = aws_s3_bucket.trail
+  to   = aws_s3_bucket.trail[0]
+}
+
+moved {
+  from = aws_s3_bucket_public_access_block.trail
+  to   = aws_s3_bucket_public_access_block.trail[0]
+}
+
+moved {
+  from = aws_s3_bucket_lifecycle_configuration.trail
+  to   = aws_s3_bucket_lifecycle_configuration.trail[0]
+}
+
+moved {
+  from = aws_s3_bucket_policy.trail
+  to   = aws_s3_bucket_policy.trail[0]
+}
+
+moved {
+  from = aws_cloudtrail.management
+  to   = aws_cloudtrail.management[0]
 }

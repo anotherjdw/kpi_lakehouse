@@ -47,8 +47,8 @@ resource "aws_glue_job" "etl" {
       "--TempDir"                          = "s3://${var.scripts_bucket_name}/temp/"
       "--enable-glue-datacatalog"          = "true"
       "--environment"                      = var.environment
-      "--ALERT_TOPIC_ARN"                  = var.alert_topic_arn
     },
+    { for k, v in { "--ALERT_TOPIC_ARN" = var.alert_topic_arn } : k => v if v != null },
     { for k, v in each.value.arguments : "--${k}" => v },
   )
 
@@ -68,6 +68,7 @@ resource "aws_glue_trigger" "scheduled" {
   name          = "${var.name_prefix}-${each.key}-scheduled"
   type          = "SCHEDULED"
   schedule      = each.value.schedule
+  enabled       = var.schedules_enabled
   workflow_name = aws_glue_workflow.etl[each.key].name
 
   dynamic "actions" {
