@@ -7,12 +7,16 @@
 
 # kpi_lakehouse -- CI/CD bootstrap
 
-This Terraform root provisions three IAM roles GitHub Actions assumes via OIDC (no
-long-lived AWS keys are ever stored in the repo): a read-only `plan` role, a `deploy`
-role scoped to the `prod` GitHub Environment, and a `scripts` role that only
-uploads to the scripts bucket. It also provisions resources for CloudTrail, to be used in alerting and observability.
-It keeps its own Terraform state, separate from the main stack's -- the `deploy` role it creates is what applies the
-main stack, so it must never be created by the stack it applies.
+This Terraform root provisions, per environment (`dev` and `prod`), three IAM roles GitHub
+Actions assumes via OIDC (no long-lived AWS keys are ever stored in the repo): a read-only
+`plan` role, a `deploy` role scoped to the environment's GitHub Environment, and a `scripts`
+role that only uploads to the scripts bucket. It also creates the environment's permissions
+boundary, which every role of the main stack carries, so it must be applied before the main
+stack. In `prod` only, it also creates the account's GitHub OIDC provider and the CloudTrail
+trail used in alerting and observability; `dev` reads the provider `prod` created.
+It is applied once per environment, each with its own Terraform state, separate from the main
+stack's -- the `deploy` role it creates is what applies the main stack, so it must never be
+created by the stack it applies.
 
 ## One-time setup
 
@@ -26,14 +30,14 @@ main stack, so it must never be created by the stack it applies.
    gh repo create <owner>/<repo> --private --source=. --remote=origin
    ```
 
-   Push (`git push -u origin main`) only after step 7.
-   Every push runs `.github/workflows/ci.yml`, and its `plan`, `apply` and `deploy` jobs
-   fail until the roles, secrets, Environment and variable below exist.
+   Push (`git push -u origin main`) only after step 6.
+   Every push and pull request runs `.github/workflows/ci.yml`, and its jobs that assume an
+   AWS role fail until the roles and the GitHub settings below exist.
 2. Make sure the Terraform state bucket `kpi-lakehouse-tfstate` (the `--tfstate-bucket`
    given to `scaffold create-project`) exists in `eu-central-1`.
-   Neither this root nor the main stack creates it: both store their state in it, under
-   `kpi_lakehouse/bootstrap/terraform.tfstate` and `kpi_lakehouse/terraform.tfstate`,
-   so it must exist before the first `terraform init`. One bucket can serve every data
+   Neither this root nor the main stack creates it: both store their state in it, per
+   environment, under `kpi_lakehouse/<env>/bootstrap/terraform.tfstate` and
+   `kpi_lakehouse/<env>/terraform.tfstate`, so it must exist before the first `terraform init`. One bucket can serve every data
    product. If it doesn't exist yet, create it as an admin, with versioning on so an
    earlier state can be recovered:
 
@@ -52,40 +56,65 @@ main stack, so it must never be created by the stack it applies.
    `tfstate_bucket` in `variables.tf`, which scopes the CI roles' state access. To use a
    different bucket, change all three.
 3. Have the real GitHub `<owner>/<repo>` at hand -- `github_repo` has no default, and
-   every role's trust policy is meaningless without it.
-4. Apply as an admin, with your own AWS credentials. This needs Terraform
-   1.10 or later (`terraform version`): both roots lock their state with the
-   S3 backend's `use_lockfile`, which earlier versions reject, and CI installs the same
-   version.
+   every role's trust policy is meaningless without it. Also have a GitHub token with admin
+   rights on the repository, in the `GITHUB_TOKEN` environment variable: the bootstrap writes
+   the repository's CI settings with Terraform's GitHub provider (step 5). A fine-grained token
+   for the one repository needs the repository permissions Administration, Environments,
+   Secrets and Variables (read and write). The token isn't stored in the state; the role
+   ARNs it writes into the secrets are.
+4. Apply as an admin, with your own AWS credentials, once per environment, `prod` first:
+   `dev` reads the OIDC provider `prod` creates. This needs Terraform 1.10 or later
+   (`terraform version`): both roots lock their state with the S3 backend's `use_lockfile`,
+   which earlier versions reject, and CI installs the same version. The state key is given
+   at `init`, since a backend block can't read variables, and `environment` has no default.
+
+   `prod`'s apply also names the GitHub user who approves each deploy to `prod`.
+
+   **A repository set up before this bootstrap wrote its settings** (step 5) keeps some by-hand
+   versions, which clash with Terraform's. Before `prod`'s apply, delete the repository variable
+   `AWS_REGION`: the apply creates it again, and GitHub creates a variable only under a name not
+   yet taken. A `prod` Environment made by hand, and the repository secret `AWS_PLAN_ROLE_ARN`,
+   are simply taken over.
 
    ```bash
    cd infra/terraform/bootstrap
-   terraform init
-   terraform apply -var="github_repo=<owner>/<repo>"
+   export GITHUB_TOKEN=<token>
+   terraform init -reconfigure -backend-config="key=kpi_lakehouse/prod/bootstrap/terraform.tfstate"
+   terraform apply -var 'github_repo=<owner>/<repo>' -var 'environment=prod' -var 'prod_reviewer=<user>'
+   terraform init -reconfigure -backend-config="key=kpi_lakehouse/dev/bootstrap/terraform.tfstate"
+   terraform apply -var 'github_repo=<owner>/<repo>' -var 'environment=dev'
    ```
-5. Copy the three ARNs from `terraform output` into the repo's Actions secrets:
 
-   | Terraform output | GitHub secret |
-   | --- | --- |
-   | `plan_role_arn` | `AWS_PLAN_ROLE_ARN` |
-   | `deploy_role_arn` | `AWS_DEPLOY_ROLE_ARN` |
-   | `scripts_role_arn` | `AWS_SCRIPTS_ROLE_ARN` |
+   In such a repository, after both applies, delete the repository secrets
+   `AWS_DEPLOY_ROLE_ARN` and `AWS_SCRIPTS_ROLE_ARN`: their values now live in each Environment,
+   and GitHub's documentation doesn't say which value a job gets when a name exists at both
+   levels.
+5. The applies write the repository's CI settings; nothing is set by hand except step 6:
 
-6. Create a GitHub **`prod` Environment** on the repo with a *Required
-   reviewers* rule. This -- not the Terraform trust policy alone -- is what actually pauses
-   `terraform apply` for human approval; the trust policy only ensures the `deploy` role
-   can't be assumed by a job that isn't bound to this Environment.
-7. Add a repository **variable** `AWS_REGION` (Settings → Secrets and variables → Actions,
-   *Variables* tab) set to the AWS region CI assumes its roles in and deploys to. Keep it
-   in step with the Terraform `aws_region` (in `infra/terraform/env.tfvars`) so CI and the
-   provisioned resources target the same region. Then push.
+   | Setting | Written by | Holds |
+   | --- | --- | --- |
+   | GitHub Environment `prod` | `prod`'s apply | your required review (`prod_reviewer`); only `main` may use it |
+   | GitHub Environment `dev` | `dev`'s apply | only pull-request runs may use it |
+   | Environment secrets `AWS_DEPLOY_ROLE_ARN`, `AWS_SCRIPTS_ROLE_ARN` | each environment's apply | that environment's roles |
+   | Repository secret `AWS_PLAN_ROLE_ARN` | `prod`'s apply | `prod`'s read-only plan role, for the pull request's plan |
+   | Repository variable `AWS_REGION` | `prod`'s apply | `aws_region`, the region CI assumes its roles in |
+   | Ruleset `main` | `prod`'s apply | changes only through a pull request whose `quality` and `dev-run` checks passed, branch up to date; no force push or deletion |
+
+   The required review, not the trust policy alone, is what pauses a deploy to `prod` for
+   approval; the trust policy only ensures `prod`'s roles can't be assumed by a job that
+   isn't bound to the `prod` Environment.
+6. Add the repository **secret** `ALERT_EMAIL` (Settings → Secrets and variables → Actions):
+   the addresses subscribed to `prod`'s alert topic, as a JSON list, e.g.
+   `["you@example.com"]`. It stays out of Terraform, whose state would hold it, and out of the
+   public repository. Then push.
 
 ## Re-applying
 
 Only needed when a role's permissions or trust conditions change (e.g. renaming the
 repo, adding a new managed resource type to the main stack, such as the Glue triggers
-or the Glue Data Catalog databases and tables the `deploy` role manages). Routine
-deploys never touch this root.
+or the Glue Data Catalog databases and tables the `deploy` role manages), or when the
+permissions boundary must allow something new. Re-apply each environment as in step 4: `init`
+with its key, then `apply` with its `environment`. Routine deploys never touch this root.
 
 ## Notes
 
@@ -99,47 +128,54 @@ deploys never touch this root.
   sts:AssumeRoleWithWebIdentity` in a repository using the second; re-apply it.
 - **The GitHub OIDC provider is account-wide.** AWS allows only one provider for
   `token.actions.githubusercontent.com` per account, so if your account already has one
-  (another data product bootstrapped first), the first `apply` fails with
-  `EntityAlreadyExists`. Import the existing provider into this state before applying,
-  from this directory after `terraform init`. The command looks up your AWS account id
-  with `aws sts get-caller-identity`, so you must be signed in to the AWS CLI, with the
-  same account and credentials you apply with:
+  (another data product bootstrapped first), `prod`'s first `apply` fails with
+  `EntityAlreadyExists`. Import the existing provider into `prod`'s state before applying,
+  from this directory after `init` with `prod`'s key. The command looks up your AWS account
+  id with `aws sts get-caller-identity`, so you must be signed in to the AWS CLI, with the
+  same account and credentials you apply with. `dev` only reads the provider and needs no
+  import:
 
   ```bash
-  terraform import -var 'github_repo=<owner>/<repo>' aws_iam_openid_connect_provider.github "arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):oidc-provider/token.actions.githubusercontent.com"
+  terraform import -var 'github_repo=<owner>/<repo>' -var 'environment=prod' -var 'prod_reviewer=<user>' 'aws_iam_openid_connect_provider.github[0]' "arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):oidc-provider/token.actions.githubusercontent.com"
   ```
 
 ## Teardown
 
-Removing these identities is `terraform destroy` in this directory, run with the **same
-admin credentials** you applied with -- the `deploy` role is scoped to the main stack and
-cannot delete IAM roles or the OIDC provider, so CI can never tear this down.
+Removing these identities is `terraform destroy` in this directory, once per environment,
+`dev` first, since `dev` reads the OIDC provider `prod`'s destroy deletes. Run it with the
+**same admin credentials** you applied with -- the `deploy` role is scoped to the main stack
+and cannot delete IAM roles or the OIDC provider, so CI can never tear this down.
 
 ```bash
 cd infra/terraform/bootstrap
-terraform destroy -var="github_repo=<owner>/<repo>"
+terraform init -reconfigure -backend-config="key=kpi_lakehouse/dev/bootstrap/terraform.tfstate"
+terraform destroy -var 'github_repo=<owner>/<repo>' -var 'environment=dev'
+terraform init -reconfigure -backend-config="key=kpi_lakehouse/prod/bootstrap/terraform.tfstate"
+terraform destroy -var 'github_repo=<owner>/<repo>' -var 'environment=prod' -var 'prod_reviewer=<user>'
 ```
 
 Before running it:
 
 1. **Destroy the main stack first if you are decommissioning the product.** The `deploy`
    role is the identity that applies `infra/terraform`; once it is gone, nothing can
-   manage that stack through CI. Tear down the main stack (or confirm you still hold admin
-   credentials for it) before destroying these roles.
-2. **The OIDC provider is account-wide.** `destroy` deletes
-   `aws_iam_openid_connect_provider.github`, and AWS allows only one
+   manage that stack through CI. Tear down the environment's main stack (or confirm you
+   still hold admin credentials for it) before destroying its roles. Its roles also carry
+   the permissions boundary this root creates.
+2. **The OIDC provider is account-wide.** `prod`'s `destroy` deletes
+   `aws_iam_openid_connect_provider.github[0]`, and AWS allows only one
    `token.actions.githubusercontent.com` provider per account. If any other repository or
-   data product assumes roles through it, remove it from this state first so it is left in
-   place:
+   data product assumes roles through it, remove it from `prod`'s state first so it is left
+   in place:
 
    ```bash
-   terraform state rm aws_iam_openid_connect_provider.github
-   terraform destroy -var="github_repo=<owner>/<repo>"
+   terraform state rm 'aws_iam_openid_connect_provider.github[0]'
+   terraform destroy -var 'github_repo=<owner>/<repo>' -var 'environment=prod' -var 'prod_reviewer=<user>'
    ```
 
-3. **Clean up the repo secrets afterward.** `AWS_PLAN_ROLE_ARN`, `AWS_DEPLOY_ROLE_ARN`, and
-   `AWS_SCRIPTS_ROLE_ARN` now point at deleted roles; remove or repopulate them, or CI will
-   fail at the assume-role step.
+3. **The GitHub settings go with it.** Each `destroy` deletes its Environment and that
+   Environment's secrets, and `prod`'s also the repository secret `AWS_PLAN_ROLE_ARN`, the
+   variable `AWS_REGION` and the ruleset on `main`. `GITHUB_TOKEN` must be set, as for the
+   applies. `ALERT_EMAIL`, set by hand, stays until you delete it.
 
 Terraform detaches each role's managed policy and deletes it in order, so no manual
 cleanup of the policies is required.

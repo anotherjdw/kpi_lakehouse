@@ -1,14 +1,18 @@
 """The dev run: every job once in the dev environment, each on its own reviewed input rows.
 
-CI's dev-run job runs it after dev-apply and dev-deploy (environments spec §3.3):
+CI's dev-run job runs it as its last step, after applying the Terraform to dev and uploading
+the code (environments spec §3.3):
 
-    python -m scripts.dev_run --scripts-bucket <bucket> --glue-jobs '<glue_job_names>'
+    python -m scripts.dev_run --scripts-bucket <bucket> --glue-jobs '<glue_job_names>' \
+        --report <file>
 
-where both values come from `terraform output` in dev. For every job it writes the input rows
-of tests/fixtures/<job>/sources.py to a temporary folder, uploads them to
+where the bucket and job names come from `terraform output` in dev. For every job it writes
+the input rows of tests/fixtures/<job>/sources.py to a temporary folder, uploads them to
 s3://<bucket>/seed/<job>/, starts the job's Glue run as a backfill over the rows' own dates,
-then waits for every run to end. It exits 1 when any job failed. With --dry-run it writes the
-seed, lists its files and prints each job's run arguments, without calling AWS.
+then waits for every run to end. It writes the results table to the log, the job summary and
+the --report file, which the job posts on the pull request, and exits 1 when any job failed.
+With --dry-run it writes the seed, lists its files and prints each job's run arguments,
+without calling AWS.
 """
 
 import argparse
@@ -259,6 +263,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scripts-bucket", help="dev's scripts bucket (terraform output)")
     parser.add_argument("--glue-jobs", help="JSON of terraform output -json glue_job_names")
     parser.add_argument("--dry-run", action="store_true", help="write and list, call no AWS")
+    parser.add_argument("--report", type=Path, help="also write the results table to this file")
     args = parser.parse_args(argv)
     if not args.dry_run and not (args.scripts_bucket and args.glue_jobs):
         parser.error("--scripts-bucket and --glue-jobs are required without --dry-run")
@@ -294,6 +299,8 @@ def main(argv: list[str] | None = None) -> int:
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as file:
             file.write(table)
+    if args.report:
+        args.report.write_text(table, encoding="utf-8")
     annotate(results)
     return 0 if all(result.state == "SUCCEEDED" for result in results) else 1
 

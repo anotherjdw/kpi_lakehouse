@@ -27,6 +27,17 @@ variable "environment" {
   }
 }
 
+variable "prod_reviewer" {
+  description = "GitHub user name of the person who approves each deploy to prod: the prod Environment's required reviewer. Needed only with environment = prod."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.environment != "prod" || var.prod_reviewer != null
+    error_message = "prod_reviewer is required when environment is prod, e.g. -var 'prod_reviewer=<user>'."
+  }
+}
+
 variable "tfstate_bucket" {
   description = "S3 bucket holding Terraform state for both the main stack and this bootstrap root."
   type        = string

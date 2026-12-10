@@ -687,6 +687,29 @@ data "aws_iam_policy_document" "scripts_permissions" {
     actions   = ["s3:ListBucket"]
     resources = ["arn:aws:s3:::${local.scripts_bucket}"]
   }
+
+  # The dev run (scripts/dev_run.py, CI's dev-run job): it replaces each job's seed with
+  # aws s3 sync --delete, stops runs an earlier, cancelled dev run left going, then starts
+  # every job and waits for its run. dev only: prod's scripts role uploads code and nothing else.
+  dynamic "statement" {
+    for_each = local.is_prod ? [] : [1]
+    content {
+      sid       = "ReplaceSeed"
+      effect    = "Allow"
+      actions   = ["s3:DeleteObject"]
+      resources = ["arn:aws:s3:::${local.scripts_bucket}/seed/*"]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.is_prod ? [] : [1]
+    content {
+      sid       = "RunDevJobs"
+      effect    = "Allow"
+      actions   = ["glue:StartJobRun", "glue:GetJobRun", "glue:GetJobRuns", "glue:BatchStopJobRun"]
+      resources = [local.project_jobs]
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -1004,6 +1027,131 @@ resource "aws_iam_role_policy" "scripts" {
   name   = "${local.name_prefix}-cicd-scripts"
   role   = aws_iam_role.scripts.id
   policy = data.aws_iam_policy_document.scripts_permissions.json
+}
+
+# ---------------------------------------------------------------------------
+# GitHub: the repository's CI settings
+# ---------------------------------------------------------------------------
+
+# Each environment's apply writes its own GitHub Environment and that Environment's two role
+# secrets; prod's apply also writes what exists once per repository: the plan role's secret,
+# AWS_REGION and the rules on main. ALERT_EMAIL stays a repository secret set by hand, so the
+# addresses never enter this state.
+
+locals {
+  github_repository = split("/", var.github_repo)[1]
+
+  # GitHub Actions' app id: a required check must come from it, not from another app
+  # reporting a check of the same name.
+  github_actions_app_id = 15368
+}
+
+data "github_user" "prod_reviewer" {
+  count = local.is_prod ? 1 : 0
+
+  username = var.prod_reviewer
+}
+
+# prod waits for the reviewer and admits only main; dev admits only pull-request runs, which
+# GitHub checks as refs/pull/<number>/merge, so a workflow pushed on a branch without a pull
+# request can't use dev's roles.
+resource "github_repository_environment" "this" {
+  repository          = local.github_repository
+  environment         = var.environment
+  prevent_self_review = false
+
+  dynamic "reviewers" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      users = [tonumber(data.github_user.prod_reviewer[0].id)]
+    }
+  }
+
+  deployment_branch_policy {
+    protected_branches     = false
+    custom_branch_policies = true
+  }
+}
+
+resource "github_repository_environment_deployment_policy" "this" {
+  repository     = local.github_repository
+  environment    = github_repository_environment.this.environment
+  branch_pattern = local.is_prod ? "main" : "refs/pull/*/merge"
+}
+
+resource "github_actions_environment_secret" "deploy_role_arn" {
+  repository      = local.github_repository
+  environment     = github_repository_environment.this.environment
+  secret_name     = "AWS_DEPLOY_ROLE_ARN"
+  plaintext_value = aws_iam_role.deploy.arn
+}
+
+resource "github_actions_environment_secret" "scripts_role_arn" {
+  repository      = local.github_repository
+  environment     = github_repository_environment.this.environment
+  secret_name     = "AWS_SCRIPTS_ROLE_ARN"
+  plaintext_value = aws_iam_role.scripts.arn
+}
+
+# The pull request's plan of prod runs outside any Environment (a pull request can't use
+# prod), so prod's plan role is a repository secret.
+resource "github_actions_secret" "plan_role_arn" {
+  count = local.is_prod ? 1 : 0
+
+  repository      = local.github_repository
+  secret_name     = "AWS_PLAN_ROLE_ARN"
+  plaintext_value = aws_iam_role.plan.arn
+}
+
+resource "github_actions_variable" "aws_region" {
+  count = local.is_prod ? 1 : 0
+
+  repository    = local.github_repository
+  variable_name = "AWS_REGION"
+  value         = var.aws_region
+}
+
+# main changes only through a pull request whose quality and dev-run checks, both from GitHub
+# Actions, passed on its latest commit, with the branch up to date with main. No one may
+# bypass it, and main can't be force-pushed or deleted.
+resource "github_repository_ruleset" "main" {
+  count = local.is_prod ? 1 : 0
+
+  name        = "main"
+  repository  = local.github_repository
+  target      = "branch"
+  enforcement = "active"
+
+  conditions {
+    ref_name {
+      include = ["~DEFAULT_BRANCH"]
+      exclude = []
+    }
+  }
+
+  rules {
+    deletion         = true
+    non_fast_forward = true
+
+    # 0 approvals: a pull request is required, but its author may merge it.
+    pull_request {
+      required_approving_review_count = 0
+    }
+
+    required_status_checks {
+      strict_required_status_checks_policy = true
+
+      required_check {
+        context        = "quality"
+        integration_id = local.github_actions_app_id
+      }
+
+      required_check {
+        context        = "dev-run"
+        integration_id = local.github_actions_app_id
+      }
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------

@@ -6,7 +6,8 @@
 # so checkout cannot live inside it.
 #
 # Credential-free callers (fmt/validate) pass no `aws-role` and set
-# `backend: "false"`; role-assuming callers pass an `aws-role` and leave
+# `backend: "false"`; role-assuming callers pass an `aws-role` and a `backend-key`
+# (the environment's state, e.g. kpi_lakehouse/prod/terraform.tfstate) and leave
 # `backend` at its "true" default.
 name: "Terraform setup"
 description: "Optional AWS credentials, Terraform install, and terraform init."
@@ -24,6 +25,10 @@ inputs:
     description: "'true' initialises the S3 backend; 'false' runs init -backend=false."
     required: false
     default: "true"
+  backend-key:
+    description: "The state's key in the S3 backend, per environment; required when backend is 'true', since a backend block can't read variables."
+    required: false
+    default: ""
   terraform-version:
     description: "Terraform version to install."
     required: false
@@ -52,7 +57,14 @@ runs:
       if: ${{ inputs.backend == 'true' }}
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: terraform init
+      env:
+        BACKEND_KEY: ${{ inputs.backend-key }}
+      run: |
+        if [ -z "$BACKEND_KEY" ]; then
+          echo "::error::tf-setup needs backend-key to initialise the S3 backend."
+          exit 1
+        fi
+        terraform init -backend-config="key=$BACKEND_KEY"
 
     - name: Terraform init (no backend)
       if: ${{ inputs.backend != 'true' }}

@@ -15,6 +15,11 @@ terraform {
       source  = "hashicorp/tls"
       version = "~> 4.0"
     }
+    # The repository's CI settings: its Environments, their secrets, the rules on main.
+    github = {
+      source  = "integrations/github"
+      version = "~> 6.0"
+    }
   }
 
   # The state key is given per environment at init, since a backend block can't read variables:
@@ -25,6 +30,12 @@ terraform {
     encrypt      = true
     use_lockfile = true
   }
+}
+
+# Authenticates with the token in the GITHUB_TOKEN environment variable (see README.md):
+# it needs admin rights on the repository.
+provider "github" {
+  owner = split("/", var.github_repo)[0]
 }
 
 provider "aws" {
