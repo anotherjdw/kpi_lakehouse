@@ -43,8 +43,11 @@ review:
 fmt:
 	terraform fmt -recursive infra/terraform/
 
+# Plans the main stack against one environment's state and variables: make plan ENV=prod (or dev).
 plan:
-	terraform -chdir=infra/terraform plan
+	@test -n "$(ENV)" || { echo "Usage: make plan ENV=prod or make plan ENV=dev"; exit 1; }
+	terraform -chdir=infra/terraform init -reconfigure -backend-config="key=kpi_lakehouse/$(ENV)/terraform.tfstate"
+	terraform -chdir=infra/terraform plan -var-file=$(ENV).tfvars
 
 package:
 	mkdir -p lib

@@ -15,26 +15,15 @@ from kpi_lakehouse.jobs.categories import (
 )
 from kpi_lakehouse.utils.schema import schema_definitions
 from tests import review
-from tests.fixtures.categories import expected, inputs
+from tests.fixtures.categories import expected
+from tests.fixtures.categories.sources import SOURCES
 from tests.helpers import (
-    SourceFixture,
     column_types,
     processing_dates,
     row_key,
     rows_to_df,
     write_sources,
 )
-
-# How the job reads each source, and the input rows the tests write for it.
-SOURCES = {
-    "categories": SourceFixture(
-        argument="CATEGORIES_INPUT_PATH",
-        rows=inputs.CATEGORIES_ROWS,
-        schema=schema_definitions.categories_raw_schema,
-        file_format="jsonl",
-        partition_key=None,
-    ),
-}
 
 OUTPUT_SCHEMA = schema_definitions.categories_schema
 

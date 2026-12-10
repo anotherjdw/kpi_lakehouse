@@ -17,9 +17,9 @@ from kpi_lakehouse.jobs.kpi_return_rate import (
 )
 from kpi_lakehouse.utils.schema import schema_definitions
 from tests import review
-from tests.fixtures.kpi_return_rate import expected, inputs
+from tests.fixtures.kpi_return_rate import expected
+from tests.fixtures.kpi_return_rate.sources import SOURCES
 from tests.helpers import (
-    SourceFixture,
     column_types,
     create_catalog_table,
     fixture_dates,
@@ -29,24 +29,6 @@ from tests.helpers import (
     rows_to_df,
     write_sources,
 )
-
-# How the job reads each source, and the input rows the tests write for it.
-SOURCES = {
-    "fact_order_line": SourceFixture(
-        argument="FACT_ORDER_LINE_INPUT_PATH",
-        rows=inputs.FACT_ORDER_LINE_ROWS,
-        schema=schema_definitions.fact_order_line_schema,
-        file_format="parquet",
-        partition_key="order_date",
-    ),
-    "dim_product": SourceFixture(
-        argument="DIM_PRODUCT_INPUT_PATH",
-        rows=inputs.DIM_PRODUCT_ROWS,
-        schema=schema_definitions.dim_product_schema,
-        file_format="parquet",
-        partition_key="valid_from",
-    ),
-}
 
 OUTPUT_SCHEMA = schema_definitions.kpi_return_rate_schema
 

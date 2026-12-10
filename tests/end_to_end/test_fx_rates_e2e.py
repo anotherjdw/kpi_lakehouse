@@ -21,9 +21,9 @@ from kpi_lakehouse.jobs.fx_rates import (
 )
 from kpi_lakehouse.utils.schema import schema_definitions
 from tests import review
-from tests.fixtures.fx_rates import expected, inputs
+from tests.fixtures.fx_rates import expected
+from tests.fixtures.fx_rates.sources import SOURCES
 from tests.helpers import (
-    SourceFixture,
     column_types,
     create_catalog_table,
     fixture_dates,
@@ -33,24 +33,6 @@ from tests.helpers import (
     rows_to_df,
     write_sources,
 )
-
-# How the job reads each source, and the input rows the test writes for it.
-SOURCES = {
-    "fx_rates": SourceFixture(
-        argument="FX_RATES_INPUT_PATH",
-        rows=inputs.FX_RATES_ROWS,
-        schema=schema_definitions.fx_rates_raw_schema,
-        file_format="jsonl",
-        partition_key="rate_date",
-    ),
-    "dates": SourceFixture(
-        argument="DATES_INPUT_PATH",
-        rows=inputs.DATES_ROWS,
-        schema=schema_definitions.dates_schema,
-        file_format="jsonl",
-        partition_key=None,
-    ),
-}
 
 OUTPUT_SCHEMA = schema_definitions.fx_rates_schema
 

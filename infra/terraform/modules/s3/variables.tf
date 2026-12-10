@@ -38,3 +38,8 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "data_expiry_days" {
+  description = "Days after which every object in the buckets expires; null keeps objects."
+  type        = number
+}

@@ -56,3 +56,8 @@ variable "alert_topic_arn" {
   description = "ARN of the alert topic. Glue is granted sns:Publish on it"
   type        = string
 }
+
+variable "ingestion_enabled" {
+  description = "Whether the shop extract's roles exist: its Lambda execution role and the role its schedule invokes it with. False in dev, which has no extract."
+  type        = bool
+}

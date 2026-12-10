@@ -19,11 +19,17 @@ locals {
 
   scripts_bucket = var.scripts_bucket_name != "" ? var.scripts_bucket_name : "${local.bucket_prefix}-scripts"
 
-  # State objects for this data product (both the main stack's key and this
-  # bootstrap root's key live under <data_product>/), including their
-  # ".tflock" lock objects created by the S3-native backend lock.
+  # State objects for this environment of the data product (its main stack's key and
+  # this bootstrap root's key both live under <data_product>/<environment>/), including
+  # their ".tflock" lock objects created by the S3-native backend lock.
   state_bucket_arn  = "arn:aws:s3:::${var.tfstate_bucket}"
-  state_objects_arn = "arn:aws:s3:::${var.tfstate_bucket}/${var.data_product}/*"
+  state_objects_arn = "arn:aws:s3:::${var.tfstate_bucket}/${var.data_product}/${var.environment}/*"
+
+  # The account's shared resources, the GitHub OIDC provider and the CloudTrail trail, exist
+  # once per account: prod's bootstrap creates them, dev's reads the provider and leaves the
+  # trail alone (environments spec R1).
+  is_prod                  = var.environment == "prod"
+  github_oidc_provider_arn = local.is_prod ? aws_iam_openid_connect_provider.github[0].arn : data.aws_iam_openid_connect_provider.github[0].arn
 
   # Main-stack resources, scoped by the shared name prefix.
   account_id        = data.aws_caller_identity.current.account_id
@@ -43,6 +49,22 @@ locals {
 
   # The extract's own log group, created by Lambda, which its alarms' metric filters read.
   extract_log_group = "arn:aws:logs:*:${local.account_id}:log-group:/aws/lambda/shop-sim-extract"
+
+  # The extract and its schedule exist only in prod (ingestion_enabled), and their names hold
+  # no environment, so only prod's roles may manage them.
+  extract_function = "arn:aws:lambda:*:${local.account_id}:function:shop-sim-extract"
+  extract_schedule = "arn:aws:scheduler:*:${local.account_id}:schedule/default/shop-sim-extract-daily"
+
+  # The CI roles themselves, which this root manages. The deploy role's IAM permissions cover
+  # every role named with the prefix, so without a deny it could rewrite its own policy.
+  cicd_roles = "arn:aws:iam::${local.account_id}:role/${local.name_prefix}-cicd-*"
+
+  # The permissions boundary of every role the main stack creates in this environment
+  # (aws_iam_policy.boundary below). Its name holds -cicd- so that the deny on this root's
+  # own IAM covers it too; modules/iam in the main stack builds the same ARN from the name.
+  boundary_name = "${local.name_prefix}-cicd-boundary"
+  boundary_arn  = "arn:aws:iam::${local.account_id}:policy/${local.boundary_name}"
+  cicd_policies = "arn:aws:iam::${local.account_id}:policy/${local.name_prefix}-cicd-*"
 
   # The log group EventBridge writes the raw bucket's new-object events to, for the
   # missed-landing alarms.
@@ -69,13 +91,24 @@ locals {
 # ---------------------------------------------------------------------------
 
 data "tls_certificate" "github" {
+  count = local.is_prod ? 1 : 0
+
   url = "https://token.actions.githubusercontent.com/.well-known/openid-configuration"
 }
 
 resource "aws_iam_openid_connect_provider" "github" {
+  count = local.is_prod ? 1 : 0
+
   url             = "https://token.actions.githubusercontent.com"
   client_id_list  = ["sts.amazonaws.com"]
-  thumbprint_list = [data.tls_certificate.github.certificates[0].sha1_fingerprint]
+  thumbprint_list = [data.tls_certificate.github[0].certificates[0].sha1_fingerprint]
+}
+
+# dev reads the provider prod created, instead of importing it into a second state.
+data "aws_iam_openid_connect_provider" "github" {
+  count = local.is_prod ? 0 : 1
+
+  url = "https://token.actions.githubusercontent.com"
 }
 
 # ---------------------------------------------------------------------------
@@ -89,7 +122,7 @@ data "aws_iam_policy_document" "plan_trust" {
 
     principals {
       type        = "Federated"
-      identifiers = [aws_iam_openid_connect_provider.github.arn]
+      identifiers = [local.github_oidc_provider_arn]
     }
 
     condition {
@@ -101,12 +134,17 @@ data "aws_iam_policy_document" "plan_trust" {
     condition {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
-      values = [
-        "repo:${var.github_repo}:pull_request",
-        "repo:${var.github_repo}:ref:refs/heads/main",
-        "repo:${local.github_repo_immutable}:pull_request",
-        "repo:${local.github_repo_immutable}:ref:refs/heads/main",
-      ]
+      values = concat(
+        [
+          "repo:${var.github_repo}:environment:${var.environment}",
+          "repo:${local.github_repo_immutable}:environment:${var.environment}",
+        ],
+        # prod's plan also runs, read-only, on pull requests, outside any Environment.
+        local.is_prod ? [
+          "repo:${var.github_repo}:pull_request",
+          "repo:${local.github_repo_immutable}:pull_request",
+        ] : [],
+      )
     }
   }
 }
@@ -118,7 +156,7 @@ data "aws_iam_policy_document" "deploy_trust" {
 
     principals {
       type        = "Federated"
-      identifiers = [aws_iam_openid_connect_provider.github.arn]
+      identifiers = [local.github_oidc_provider_arn]
     }
 
     condition {
@@ -146,7 +184,7 @@ data "aws_iam_policy_document" "scripts_trust" {
 
     principals {
       type        = "Federated"
-      identifiers = [aws_iam_openid_connect_provider.github.arn]
+      identifiers = [local.github_oidc_provider_arn]
     }
 
     condition {
@@ -159,8 +197,8 @@ data "aws_iam_policy_document" "scripts_trust" {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
       values = [
-        "repo:${var.github_repo}:ref:refs/heads/main",
-        "repo:${local.github_repo_immutable}:ref:refs/heads/main",
+        "repo:${var.github_repo}:environment:${var.environment}",
+        "repo:${local.github_repo_immutable}:environment:${var.environment}",
       ]
     }
   }
@@ -194,13 +232,21 @@ data "aws_iam_policy_document" "plan_permissions" {
     resources = ["*"]
   }
 
-  # use_lockfile makes the state lock an S3 conditional write, so plan needs
-  # object write/delete on the state prefix to acquire and release it.
+  # A plan reads the state and never writes it.
   statement {
-    sid       = "TerraformStateObjects"
+    sid       = "TerraformStateRead"
     effect    = "Allow"
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    actions   = ["s3:GetObject"]
     resources = [local.state_objects_arn]
+  }
+
+  # use_lockfile makes the state lock an S3 conditional write of <key>.tflock beside the
+  # state, so plan needs object write/delete on the lock files alone to acquire and release it.
+  statement {
+    sid       = "TerraformStateLock"
+    effect    = "Allow"
+    actions   = ["s3:PutObject", "s3:DeleteObject"]
+    resources = ["${local.state_objects_arn}.tflock"]
   }
 
   statement {
@@ -208,6 +254,35 @@ data "aws_iam_policy_document" "plan_permissions" {
     effect    = "Allow"
     actions   = ["s3:ListBucket"]
     resources = [local.state_bucket_arn]
+  }
+
+  # Read-only means settings, never data. This role is assumed from any branch: prod's on
+  # pull requests, dev's by any job bound to the dev Environment. So it reads no object but
+  # the state and the extract's code zip (the one object the main stack manages), no
+  # Lambda function's code or environment variables but the extract's, and no Glue
+  # connection, whose settings can hold a password.
+  statement {
+    sid     = "NoDataReads"
+    effect  = "Deny"
+    actions = ["s3:GetObject", "s3:GetObjectVersion"]
+    not_resources = [
+      local.state_objects_arn,
+      "arn:aws:s3:::${local.scripts_bucket}/lambda/*",
+    ]
+  }
+
+  statement {
+    sid           = "NoOtherFunctionsSettings"
+    effect        = "Deny"
+    actions       = ["lambda:GetFunction", "lambda:GetFunctionConfiguration", "lambda:ListFunctions"]
+    not_resources = [local.extract_function, "${local.extract_function}:*"]
+  }
+
+  statement {
+    sid       = "NoGlueConnections"
+    effect    = "Deny"
+    actions   = ["glue:GetConnection", "glue:GetConnections"]
+    resources = ["*"]
   }
 
   # The shop extract: VPC, subnet and security-group lookups, and refreshing
@@ -272,7 +347,6 @@ data "aws_iam_policy_document" "deploy_permissions" {
     sid    = "ManageGlueExecutionRole"
     effect = "Allow"
     actions = [
-      "iam:CreateRole",
       "iam:DeleteRole",
       "iam:GetRole",
       "iam:PassRole",
@@ -288,19 +362,45 @@ data "aws_iam_policy_document" "deploy_permissions" {
       "iam:CreatePolicyVersion",
       "iam:DeletePolicyVersion",
       "iam:ListPolicyVersions",
-      "iam:AttachRolePolicy",
-      "iam:DetachRolePolicy",
       "iam:ListAttachedRolePolicies",
       "iam:ListRolePolicies",
-      "iam:PutRolePolicy",
       "iam:GetRolePolicy",
-      "iam:DeleteRolePolicy",
       "iam:ListInstanceProfilesForRole",
     ]
     resources = [
       local.project_role,
       local.project_policy,
     ]
+  }
+
+  # Whatever permissions a branch's Terraform gives a role, the role can do no more than the
+  # boundary allows: the deploy role creates a role, and changes its permissions, only while
+  # the role carries this environment's boundary (AWS's "create or change only with boundary"
+  # pattern).
+  statement {
+    sid    = "ManageRolesOnlyWithBoundary"
+    effect = "Allow"
+    actions = [
+      "iam:CreateRole",
+      "iam:PutRolePermissionsBoundary",
+      "iam:AttachRolePolicy",
+      "iam:DetachRolePolicy",
+      "iam:PutRolePolicy",
+      "iam:DeleteRolePolicy",
+    ]
+    resources = [local.project_role]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PermissionsBoundary"
+      values   = [local.boundary_arn]
+    }
+  }
+
+  statement {
+    sid       = "NoBoundaryRemoval"
+    effect    = "Deny"
+    actions   = ["iam:DeleteRolePermissionsBoundary"]
+    resources = [local.project_role]
   }
 
   statement {
@@ -401,32 +501,48 @@ data "aws_iam_policy_document" "deploy_permissions" {
     resources = ["*"]
   }
 
+  # The deploy role never changes this root's own IAM: the CI roles, its own included, and the
+  # permissions boundary. The bootstrap does.
   statement {
-    sid    = "ManageShopExtractLambda"
-    effect = "Allow"
-    actions = [
-      "lambda:CreateFunction",
-      "lambda:DeleteFunction",
-      "lambda:UpdateFunctionCode",
-      "lambda:UpdateFunctionConfiguration",
-      "lambda:TagResource",
-      "lambda:UntagResource",
-      "lambda:Get*",
-      "lambda:List*",
-    ]
-    resources = ["arn:aws:lambda:*:${local.account_id}:function:shop-sim-extract"]
+    sid       = "NoChangesToCicdIam"
+    effect    = "Deny"
+    actions   = ["iam:*"]
+    resources = [local.cicd_roles, local.cicd_policies]
   }
 
-  statement {
-    sid    = "ManageShopExtractSchedule"
-    effect = "Allow"
-    actions = [
-      "scheduler:CreateSchedule",
-      "scheduler:UpdateSchedule",
-      "scheduler:DeleteSchedule",
-      "scheduler:GetSchedule",
-    ]
-    resources = ["arn:aws:scheduler:*:${local.account_id}:schedule/default/shop-sim-extract-daily"]
+  # The extract exists only in prod (see local.extract_function).
+  dynamic "statement" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      sid    = "ManageShopExtractLambda"
+      effect = "Allow"
+      actions = [
+        "lambda:CreateFunction",
+        "lambda:DeleteFunction",
+        "lambda:UpdateFunctionCode",
+        "lambda:UpdateFunctionConfiguration",
+        "lambda:TagResource",
+        "lambda:UntagResource",
+        "lambda:Get*",
+        "lambda:List*",
+      ]
+      resources = [local.extract_function]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      sid    = "ManageShopExtractSchedule"
+      effect = "Allow"
+      actions = [
+        "scheduler:CreateSchedule",
+        "scheduler:UpdateSchedule",
+        "scheduler:DeleteSchedule",
+        "scheduler:GetSchedule",
+      ]
+      resources = [local.extract_schedule]
+    }
   }
 
   # The VPC lookups, and Lambda checking the function's subnets and security group.
@@ -488,57 +604,71 @@ data "aws_iam_policy_document" "deploy_permissions" {
     resources = [local.project_alarms]
   }
 
+  # The three log statements below exist only in prod. dev has no alarm, so no metric filter,
+  # no landings log group and no log resource policy (alerts_enabled = false); and each of them
+  # reaches beyond its environment: a filter on the shared Glue output log group, and a log
+  # resource policy, can't be narrowed to one environment's names.
+
   # Their metric filters, on the shared Glue output log group: the filters are named with
   # the project's prefix, but IAM can only scope these actions to the log group.
-  statement {
-    sid    = "ManageRunRecordFilters"
-    effect = "Allow"
-    actions = [
-      "logs:PutMetricFilter",
-      "logs:DeleteMetricFilter",
-      "logs:DescribeMetricFilters"
-    ]
-    resources = [
-      local.glue_output_log_group,
-      "${local.glue_output_log_group}:*",
-      local.extract_log_group,
-      "${local.extract_log_group}:*",
-      local.landings_log_group,
-      "${local.landings_log_group}:*",
-    ]
+  dynamic "statement" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      sid    = "ManageRunRecordFilters"
+      effect = "Allow"
+      actions = [
+        "logs:PutMetricFilter",
+        "logs:DeleteMetricFilter",
+        "logs:DescribeMetricFilters"
+      ]
+      resources = [
+        local.glue_output_log_group,
+        "${local.glue_output_log_group}:*",
+        local.extract_log_group,
+        "${local.extract_log_group}:*",
+        local.landings_log_group,
+        "${local.landings_log_group}:*",
+      ]
+    }
   }
 
   # The log group for the raw bucket's new-object events (modules/alerting).
-  statement {
-    sid    = "ManageLandingsLogGroup"
-    effect = "Allow"
-    actions = [
-      "logs:CreateLogGroup",
-      "logs:DeleteLogGroup",
-      "logs:PutRetentionPolicy",
-      "logs:DeleteRetentionPolicy",
-      "logs:TagResource",
-      "logs:UntagResource",
-      "logs:ListTagsForResource",
-      "logs:TagLogGroup",
-      "logs:UntagLogGroup",
-      "logs:ListTagsLogGroup"
-    ]
-    resources = [local.landings_log_group, "${local.landings_log_group}:*"]
+  dynamic "statement" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      sid    = "ManageLandingsLogGroup"
+      effect = "Allow"
+      actions = [
+        "logs:CreateLogGroup",
+        "logs:DeleteLogGroup",
+        "logs:PutRetentionPolicy",
+        "logs:DeleteRetentionPolicy",
+        "logs:TagResource",
+        "logs:UntagResource",
+        "logs:ListTagsForResource",
+        "logs:TagLogGroup",
+        "logs:UntagLogGroup",
+        "logs:ListTagsLogGroup"
+      ]
+      resources = [local.landings_log_group, "${local.landings_log_group}:*"]
+    }
   }
 
   # Reading a log group back, and the resource policy that lets EventBridge write to it.
   # CloudWatch Logs scopes neither to one log group.
-  statement {
-    sid    = "DescribeLogGroupsAndPolicies"
-    effect = "Allow"
-    actions = [
-      "logs:DescribeLogGroups",
-      "logs:PutResourcePolicy",
-      "logs:DeleteResourcePolicy",
-      "logs:DescribeResourcePolicies"
-    ]
-    resources = ["*"]
+  dynamic "statement" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      sid    = "DescribeLogGroupsAndPolicies"
+      effect = "Allow"
+      actions = [
+        "logs:DescribeLogGroups",
+        "logs:PutResourcePolicy",
+        "logs:DeleteResourcePolicy",
+        "logs:DescribeResourcePolicies"
+      ]
+      resources = ["*"]
+    }
   }
 
 }
@@ -557,6 +687,29 @@ data "aws_iam_policy_document" "scripts_permissions" {
     actions   = ["s3:ListBucket"]
     resources = ["arn:aws:s3:::${local.scripts_bucket}"]
   }
+
+  # The dev run (scripts/dev_run.py, CI's dev-run job): it replaces each job's seed with
+  # aws s3 sync --delete, stops runs an earlier, cancelled dev run left going, then starts
+  # every job and waits for its run. dev only: prod's scripts role uploads code and nothing else.
+  dynamic "statement" {
+    for_each = local.is_prod ? [] : [1]
+    content {
+      sid       = "ReplaceSeed"
+      effect    = "Allow"
+      actions   = ["s3:DeleteObject"]
+      resources = ["arn:aws:s3:::${local.scripts_bucket}/seed/*"]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.is_prod ? [] : [1]
+    content {
+      sid       = "RunDevJobs"
+      effect    = "Allow"
+      actions   = ["glue:StartJobRun", "glue:GetJobRun", "glue:GetJobRuns", "glue:BatchStopJobRun"]
+      resources = [local.project_jobs]
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -569,12 +722,16 @@ data "aws_iam_policy_document" "scripts_permissions" {
 # It logs management events that change something (WriteOnly), in this region only.
 
 resource "aws_s3_bucket" "trail" {
+  count = local.is_prod ? 1 : 0
+
   bucket = local.trail_bucket
   tags   = { Component = "cloudtrail" }
 }
 
 resource "aws_s3_bucket_public_access_block" "trail" {
-  bucket                  = aws_s3_bucket.trail.id
+  count = local.is_prod ? 1 : 0
+
+  bucket                  = aws_s3_bucket.trail[0].id
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
@@ -582,7 +739,9 @@ resource "aws_s3_bucket_public_access_block" "trail" {
 }
 
 resource "aws_s3_bucket_lifecycle_configuration" "trail" {
-  bucket = aws_s3_bucket.trail.id
+  count = local.is_prod ? 1 : 0
+
+  bucket = aws_s3_bucket.trail[0].id
 
   rule {
     id     = "expire-logs"
@@ -595,6 +754,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "trail" {
 }
 
 data "aws_iam_policy_document" "trail_bucket" {
+  count = local.is_prod ? 1 : 0
+
   statement {
     sid    = "CloudTrailAclCheck"
     effect = "Allow"
@@ -603,7 +764,7 @@ data "aws_iam_policy_document" "trail_bucket" {
       identifiers = ["cloudtrail.amazonaws.com"]
     }
     actions   = ["s3:GetBucketAcl"]
-    resources = [aws_s3_bucket.trail.arn]
+    resources = [aws_s3_bucket.trail[0].arn]
     condition {
       test     = "StringEquals"
       values   = [local.trail_arn]
@@ -619,7 +780,7 @@ data "aws_iam_policy_document" "trail_bucket" {
       identifiers = ["cloudtrail.amazonaws.com"]
     }
     actions   = ["s3:PutObject"]
-    resources = ["${aws_s3_bucket.trail.arn}/AWSLogs/${local.account_id}/*"]
+    resources = ["${aws_s3_bucket.trail[0].arn}/AWSLogs/${local.account_id}/*"]
     condition {
       test     = "StringEquals"
       values   = ["bucket-owner-full-control"]
@@ -634,13 +795,17 @@ data "aws_iam_policy_document" "trail_bucket" {
 }
 
 resource "aws_s3_bucket_policy" "trail" {
-  bucket = aws_s3_bucket.trail.id
-  policy = data.aws_iam_policy_document.trail_bucket.json
+  count = local.is_prod ? 1 : 0
+
+  bucket = aws_s3_bucket.trail[0].id
+  policy = data.aws_iam_policy_document.trail_bucket[0].json
 }
 
 resource "aws_cloudtrail" "management" {
+  count = local.is_prod ? 1 : 0
+
   name                  = local.trail_name
-  s3_bucket_name        = aws_s3_bucket.trail.id
+  s3_bucket_name        = aws_s3_bucket.trail[0].id
   is_multi_region_trail = false
 
   event_selector {
@@ -654,6 +819,178 @@ resource "aws_cloudtrail" "management" {
   depends_on = [aws_s3_bucket_policy.trail]
 }
 
+
+# ---------------------------------------------------------------------------
+# Permissions boundary
+# ---------------------------------------------------------------------------
+
+# The most any role of the main stack may do in this environment, whatever policies it is
+# given: the Glue role, and in prod the extract's role and its schedule's role (modules/iam).
+# The deploy role may create or change those roles only while they carry this boundary, so a
+# branch's Terraform applied to dev, or a branch's job code run there, can't reach prod.
+# It allows what those roles need, on this environment's resources only.
+data "aws_iam_policy_document" "boundary" {
+  # The environment's buckets and their objects.
+  statement {
+    sid       = "ProjectBuckets"
+    effect    = "Allow"
+    actions   = ["s3:*"]
+    resources = [local.project_buckets]
+  }
+
+  # Glue looks up a bucket's region when it reads a script.
+  statement {
+    sid       = "BucketLookups"
+    effect    = "Allow"
+    actions   = ["s3:GetBucketLocation", "s3:ListAllMyBuckets"]
+    resources = ["*"]
+  }
+
+  # The buckets are encrypted with S3's own KMS key (aws:kms, no key named), used through S3.
+  statement {
+    sid       = "EncryptionThroughS3"
+    effect    = "Allow"
+    actions   = ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey", "kms:DescribeKey"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["s3.${var.aws_region}.amazonaws.com"]
+    }
+  }
+
+  # The environment's catalog databases and tables: Spark reads them through the Glue Data
+  # Catalog (--enable-glue-datacatalog), and a job with a table registers its partitions.
+  statement {
+    sid    = "ProjectCatalog"
+    effect = "Allow"
+    actions = [
+      "glue:GetDatabase",
+      "glue:GetDatabases",
+      "glue:GetTable",
+      "glue:GetTables",
+      "glue:GetPartition",
+      "glue:GetPartitions",
+      "glue:BatchGetPartition",
+      "glue:CreatePartition",
+      "glue:BatchCreatePartition",
+      "glue:UpdatePartition",
+      "glue:DeletePartition",
+      "glue:BatchDeletePartition",
+      "glue:GetUserDefinedFunction",
+      "glue:GetUserDefinedFunctions",
+    ]
+    resources = [
+      local.project_catalog,
+      local.project_databases,
+      local.project_tables,
+      local.project_functions,
+    ]
+  }
+
+  # Spark's catalog client opens the account's "default" database, and Glue creates it when it
+  # doesn't exist yet, which needs glue:CreateDatabase. Read-only otherwise.
+  statement {
+    sid    = "DefaultDatabase"
+    effect = "Allow"
+    actions = [
+      "glue:GetDatabase",
+      "glue:CreateDatabase",
+      "glue:GetTables",
+      "glue:GetUserDefinedFunctions",
+      "glue:GetDataCatalogEncryptionSettings",
+    ]
+    resources = [
+      local.project_catalog,
+      "arn:aws:glue:*:${local.account_id}:database/default",
+      "arn:aws:glue:*:${local.account_id}:table/default/*",
+      "arn:aws:glue:*:${local.account_id}:userDefinedFunction/default/*",
+    ]
+  }
+
+  # A job reads its own run's state and timeout (runtime/job_settings.py).
+  statement {
+    sid       = "ProjectJobRuns"
+    effect    = "Allow"
+    actions   = ["glue:GetJobRun", "glue:GetJobRuns"]
+    resources = [local.project_jobs]
+  }
+
+  # Glue writes each run's logs to the /aws-glue/ log groups, shared by every Glue job in the
+  # account, and its metrics to the Glue namespace.
+  statement {
+    sid       = "GlueLogs"
+    effect    = "Allow"
+    actions   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["arn:aws:logs:*:${local.account_id}:log-group:/aws-glue/*"]
+  }
+
+  statement {
+    sid       = "GlueMetrics"
+    effect    = "Allow"
+    actions   = ["cloudwatch:PutMetricData"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "cloudwatch:namespace"
+      values   = ["Glue"]
+    }
+  }
+
+  # A failed or stopped run publishes its alert to the environment's topic.
+  statement {
+    sid       = "AlertTopic"
+    effect    = "Allow"
+    actions   = ["sns:Publish"]
+    resources = [local.project_topics]
+  }
+
+  # prod's extract: its database login, its log group, its network interfaces in the VPC
+  # (AWSLambdaVPCAccessExecutionRole), and its schedule invoking it. dev has no extract.
+  dynamic "statement" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      sid    = "Extract"
+      effect = "Allow"
+      actions = [
+        "rds-db:connect",
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "lambda:InvokeFunction",
+      ]
+      resources = [
+        "arn:aws:rds-db:*:${local.account_id}:dbuser:*/*",
+        local.extract_log_group,
+        "${local.extract_log_group}:*",
+        local.extract_function,
+      ]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      sid    = "ExtractNetwork"
+      effect = "Allow"
+      actions = [
+        "ec2:CreateNetworkInterface",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeSubnets",
+        "ec2:DeleteNetworkInterface",
+        "ec2:AssignPrivateIpAddresses",
+        "ec2:UnassignPrivateIpAddresses",
+      ]
+      resources = ["*"]
+    }
+  }
+}
+
+resource "aws_iam_policy" "boundary" {
+  name        = local.boundary_name
+  description = "Permissions boundary of every role the ${local.name_prefix} main stack creates."
+  policy      = data.aws_iam_policy_document.boundary.json
+}
 
 # ---------------------------------------------------------------------------
 # Roles
@@ -690,4 +1027,164 @@ resource "aws_iam_role_policy" "scripts" {
   name   = "${local.name_prefix}-cicd-scripts"
   role   = aws_iam_role.scripts.id
   policy = data.aws_iam_policy_document.scripts_permissions.json
+}
+
+# ---------------------------------------------------------------------------
+# GitHub: the repository's CI settings
+# ---------------------------------------------------------------------------
+
+# Each environment's apply writes its own GitHub Environment and that Environment's two role
+# secrets; prod's apply also writes what exists once per repository: the plan role's secret,
+# AWS_REGION and the rules on main. ALERT_EMAIL stays a repository secret set by hand, so the
+# addresses never enter this state.
+
+locals {
+  github_repository = split("/", var.github_repo)[1]
+
+  # GitHub Actions' app id: a required check must come from it, not from another app
+  # reporting a check of the same name.
+  github_actions_app_id = 15368
+}
+
+data "github_user" "prod_reviewer" {
+  count = local.is_prod ? 1 : 0
+
+  username = var.prod_reviewer
+}
+
+# prod waits for the reviewer and admits only main; dev admits only pull-request runs, which
+# GitHub checks as refs/pull/<number>/merge, so a workflow pushed on a branch without a pull
+# request can't use dev's roles.
+resource "github_repository_environment" "this" {
+  repository          = local.github_repository
+  environment         = var.environment
+  prevent_self_review = false
+
+  dynamic "reviewers" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      users = [tonumber(data.github_user.prod_reviewer[0].id)]
+    }
+  }
+
+  deployment_branch_policy {
+    protected_branches     = false
+    custom_branch_policies = true
+  }
+}
+
+resource "github_repository_environment_deployment_policy" "this" {
+  repository     = local.github_repository
+  environment    = github_repository_environment.this.environment
+  branch_pattern = local.is_prod ? "main" : "refs/pull/*/merge"
+}
+
+resource "github_actions_environment_secret" "deploy_role_arn" {
+  repository      = local.github_repository
+  environment     = github_repository_environment.this.environment
+  secret_name     = "AWS_DEPLOY_ROLE_ARN"
+  plaintext_value = aws_iam_role.deploy.arn
+}
+
+resource "github_actions_environment_secret" "scripts_role_arn" {
+  repository      = local.github_repository
+  environment     = github_repository_environment.this.environment
+  secret_name     = "AWS_SCRIPTS_ROLE_ARN"
+  plaintext_value = aws_iam_role.scripts.arn
+}
+
+# The pull request's plan of prod runs outside any Environment (a pull request can't use
+# prod), so prod's plan role is a repository secret.
+resource "github_actions_secret" "plan_role_arn" {
+  count = local.is_prod ? 1 : 0
+
+  repository      = local.github_repository
+  secret_name     = "AWS_PLAN_ROLE_ARN"
+  plaintext_value = aws_iam_role.plan.arn
+}
+
+resource "github_actions_variable" "aws_region" {
+  count = local.is_prod ? 1 : 0
+
+  repository    = local.github_repository
+  variable_name = "AWS_REGION"
+  value         = var.aws_region
+}
+
+# main changes only through a pull request whose quality and dev-run checks, both from GitHub
+# Actions, passed on its latest commit, with the branch up to date with main. No one may
+# bypass it, and main can't be force-pushed or deleted.
+resource "github_repository_ruleset" "main" {
+  count = local.is_prod ? 1 : 0
+
+  name        = "main"
+  repository  = local.github_repository
+  target      = "branch"
+  enforcement = "active"
+
+  conditions {
+    ref_name {
+      include = ["~DEFAULT_BRANCH"]
+      exclude = []
+    }
+  }
+
+  rules {
+    deletion         = true
+    non_fast_forward = true
+
+    # 0 approvals: a pull request is required, but its author may merge it.
+    pull_request {
+      required_approving_review_count = 0
+    }
+
+    required_status_checks {
+      strict_required_status_checks_policy = true
+
+      required_check {
+        context        = "quality"
+        integration_id = local.github_actions_app_id
+      }
+
+      required_check {
+        context        = "dev-run"
+        integration_id = local.github_actions_app_id
+      }
+    }
+  }
+}
+
+# ---------------------------------------------------------------------------
+# The OIDC provider and the trail existed before dev's bootstrap gave them a count:
+# prod's instances are kept at index 0, not replaced.
+# ---------------------------------------------------------------------------
+
+moved {
+  from = aws_iam_openid_connect_provider.github
+  to   = aws_iam_openid_connect_provider.github[0]
+}
+
+moved {
+  from = aws_s3_bucket.trail
+  to   = aws_s3_bucket.trail[0]
+}
+
+moved {
+  from = aws_s3_bucket_public_access_block.trail
+  to   = aws_s3_bucket_public_access_block.trail[0]
+}
+
+moved {
+  from = aws_s3_bucket_lifecycle_configuration.trail
+  to   = aws_s3_bucket_lifecycle_configuration.trail[0]
+}
+
+moved {
+  from = aws_s3_bucket_policy.trail
+  to   = aws_s3_bucket_policy.trail[0]
+}
+
+moved {
+  from = aws_cloudtrail.management
+  to   = aws_cloudtrail.management[0]
 }

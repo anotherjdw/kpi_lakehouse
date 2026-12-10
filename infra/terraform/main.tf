@@ -28,6 +28,7 @@ module "s3" {
   lifecycle_rules_enabled            = var.lifecycle_rules_enabled
   noncurrent_version_expiration_days = var.noncurrent_version_expiration_days
   tags                               = var.tags
+  data_expiry_days                   = var.data_expiry_days
 }
 
 module "iam" {
@@ -43,6 +44,7 @@ module "iam" {
   raw_data_bucket         = module.s3.bucket_names["raw"]
   db_cluster_resource_id  = var.db_cluster_resource_id
   alert_topic_arn         = module.alerting.topic_arn
+  ingestion_enabled       = var.ingestion_enabled
 }
 
 module "catalog" {
@@ -408,7 +410,8 @@ module "glue" {
   environment         = var.environment
   role_arn            = module.iam.glue_execution_role_arn
   scripts_bucket_name = module.s3.bucket_names["scripts"]
-  alert_topic_arn     = module.alerting.topic_arn
+  alert_topic_arn     = var.alerts_enabled ? module.alerting.topic_arn : null
+  schedules_enabled   = var.schedules_enabled
   tags                = var.tags
 
   # ---------------------------------------------------------------------------
@@ -707,7 +710,7 @@ module "alerting" {
   name_prefix  = local.name_prefix
   data_product = var.data_product
   environment  = var.environment
-  alert_email  = var.alert_email
+  alert_email  = var.alerts_enabled ? var.alert_email : []
   tags         = var.tags
 
   # None while the Glue workflow runs weekly: a CloudWatch alarm can look back at most 7 days
@@ -718,12 +721,18 @@ module "alerting" {
   # Ingestion (A5a and A5b): 26 hours (24 + 2) for the daily extract and for sources that
   # still land once a day, whatever the Glue workflow's schedule.
   bucket_names = module.s3.bucket_names
+  # Only with the extract and with alerts: without the extract, dev's alarm would watch
+  # prod's function's log group, /aws/lambda/shop-sim-extract.
   ingestion_alarms = {
-    "shop-sim-extract" = { missed_success_hours = 26 }
+    for k, v in {
+      "shop-sim-extract" = { missed_success_hours = 26 }
+    } : k => v if var.alerts_enabled && var.ingestion_enabled
   }
   landing_alarms = {
-    session_events  = { layer = "raw", missed_landing_hours = 26 }
-    marketing_spend = { layer = "raw", missed_landing_hours = 26 }
+    for k, v in {
+      session_events  = { layer = "raw", missed_landing_hours = 26 }
+      marketing_spend = { layer = "raw", missed_landing_hours = 26 }
+    } : k => v if var.alerts_enabled
   }
 }
 # --------------------------------------------------------------------------------------
@@ -748,6 +757,7 @@ data "aws_security_group" "shop_sim_lambda" {
 
 module "lambda" {
   source = "./modules/lambda"
+  count  = var.ingestion_enabled ? 1 : 0
 
   environment        = var.environment
   role_arn           = module.iam.extract_role_arn
@@ -759,4 +769,9 @@ module "lambda" {
   security_group_ids = [data.aws_security_group.shop_sim_lambda.id]
   tags               = var.tags
   package_path       = "${path.root}/../../build/lambdas.zip"
+}
+# The extract existed before the ingestion switch: prod's instance is kept, not replaced.
+moved {
+  from = module.lambda
+  to   = module.lambda[0]
 }
