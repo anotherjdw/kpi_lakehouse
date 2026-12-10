@@ -12,8 +12,14 @@ job:
   glue:
     worker_type: G.1X
     number_of_workers: 5
+    # Glue stops a run after this many minutes, as TIMEOUT: 2 to 10079, or null for 60.
+    timeout_minutes: null
   processing:
     type: lookback        # lookback | backfill; applies to every source's dates
+  alerting:
+    # Alert when this job has written no SUCCEEDED run record for this many hours.
+    # Set it to the gap between scheduled runs plus 2 hours (26 for a daily job), or null for no alarm.
+    missed_success_hours: null
   sources:
     - contract: customers_raw
       # job: <job name>   # instead of contract, to read another job's output; create that job first

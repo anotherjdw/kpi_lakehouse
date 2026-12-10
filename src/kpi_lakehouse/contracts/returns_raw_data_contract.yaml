@@ -9,6 +9,12 @@ customProperties:
     value: raw                     # raw | preprocessed | processed
   - property: fileFormat
     value: jsonl
+slaProperties:
+  # Alert when no new file has landed in this source's folder for this many hours.
+  # Set it to the longest normal gap between files plus 2 hours, or null for no alarm.
+  - property: latency
+    value: null
+    unit: h
 schema:
   - name: returns_raw
     physicalName: returns
