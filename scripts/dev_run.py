@@ -36,7 +36,8 @@ FIXTURES_DIR = Path(__file__).resolve().parent.parent / "tests" / "fixtures"
 POLL_SECONDS = 30
 # Glue's run states before a run ends; every other state is final.
 RUNNING_STATES = {"STARTING", "RUNNING", "STOPPING", "WAITING"}
-LOG_GROUPS = "/aws-glue/jobs/output and /aws-glue/jobs/error"
+# dev's own Glue log groups (--custom-logGroup-prefix, modules/finops in the main stack).
+LOG_GROUPS = "/aws-glue/kpi_lakehouse-dev/output and /aws-glue/kpi_lakehouse-dev/error"
 
 
 class RunResult(NamedTuple):

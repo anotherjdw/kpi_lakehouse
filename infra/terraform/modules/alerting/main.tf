@@ -10,10 +10,6 @@ locals {
     ManagedBy   = "terraform"
   })
 
-  # Where Glue's continuous logging writes the driver's stdout, run records included: one
-  # log group shared by every Glue job in the account, one stream per run.
-  glue_output_log_group = "/aws-glue/jobs/output"
-
   # The buckets of the layers that hold a source with a missed-landing alarm.
   landing_buckets = toset([for source in values(var.landing_alarms) : var.bucket_names[source.layer]])
 }
@@ -135,7 +131,7 @@ resource "aws_cloudwatch_log_metric_filter" "succeeded_runs" {
   for_each = var.missed_success_alarms
 
   name           = "${var.name_prefix}-${each.key}-succeeded-runs"
-  log_group_name = local.glue_output_log_group
+  log_group_name = var.run_record_log_group
   pattern = trimspace(<<-PATTERN
     "RUN_RECORD" "\"status\": \"SUCCEEDED\"" "\"glue_job_name\": \"${var.name_prefix}-${each.key}\""
   PATTERN

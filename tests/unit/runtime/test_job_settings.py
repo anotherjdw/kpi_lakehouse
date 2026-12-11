@@ -21,7 +21,9 @@ from kpi_lakehouse.runtime.job_settings import (
     alert_message,
     alert_subject,
     alert_topic_arn,
+    cost_rate,
     emit_run_record,
+    estimated_cost,
     job_run,
     phase,
     run_outcome,
@@ -260,6 +262,46 @@ def test_alert_topic_arn_is_read_among_other_arguments() -> None:
 
     assert alert_topic_arn(argv) == TOPIC_ARN
     assert alert_topic_arn(["--JOB_NAME", "x"]) is None
+
+
+def test_cost_rate_is_read_among_other_arguments() -> None:
+    """The rate comes with whether auto scaling makes it an upper bound; none without it."""
+    argv = ["--JOB_NAME", "x", "--COST_PER_HOUR_USD", "2.2", "--ALERT_TOPIC_ARN", TOPIC_ARN]
+    assert cost_rate(argv) == (2.2, False)
+    assert cost_rate([*argv, "--enable-auto-scaling", "true"]) == (2.2, True)
+    assert cost_rate(["--JOB_NAME", "x", "--enable-auto-scaling", "true"]) == (None, None)
+
+
+def test_estimated_cost_bills_at_least_a_minute() -> None:
+    """Six minutes at 0.88 USD an hour cost 0.088 USD; ten seconds cost a minute's worth."""
+    assert estimated_cost(360.0, 0.88) == 0.088
+    assert estimated_cost(10.0, 0.88) == 0.0147
+
+
+def test_record_carries_the_estimate_given_the_rate(
+    sns: FakeSns, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run given its rate records its estimated cost, and auto scaling marks it an upper bound."""
+    argv = ["customers.py", "--COST_PER_HOUR_USD", "0.88", "--enable-auto-scaling", "true"]
+    monkeypatch.setattr(sys, "argv", argv)
+    with job_run("customers", ARGS, DATES):
+        pass
+
+    [emitted] = emitted_records(capsys.readouterr().out)
+    assert emitted["estimated_cost_usd"] == 0.0147
+    assert emitted["estimate_is_upper_bound"] is True
+
+
+def test_record_has_no_estimate_without_the_rate(
+    sns: FakeSns, without_topic: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A local run, given no rate, records neither field."""
+    with job_run("customers", ARGS, DATES):
+        pass
+
+    [emitted] = emitted_records(capsys.readouterr().out)
+    assert emitted["estimated_cost_usd"] is None
+    assert emitted["estimate_is_upper_bound"] is None
 
 
 def test_subject_without_a_phase_and_cut_to_100_characters() -> None:

@@ -38,6 +38,17 @@ variable "prod_reviewer" {
   }
 }
 
+variable "owns_account_resources" {
+  description = "Whether this data product's prod bootstrap creates the account's billing export: its bucket, the export and the billing database and table. True for the first data product in the account, false for any other, whose apply would otherwise fail on the existing export. Needed only with environment = prod."
+  type        = bool
+  default     = null
+
+  validation {
+    condition     = var.environment != "prod" || var.owns_account_resources != null
+    error_message = "owns_account_resources is required when environment is prod, e.g. -var 'owns_account_resources=true'."
+  }
+}
+
 variable "tfstate_bucket" {
   description = "S3 bucket holding Terraform state for both the main stack and this bootstrap root."
   type        = string

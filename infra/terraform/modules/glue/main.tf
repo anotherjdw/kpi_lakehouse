@@ -8,7 +8,10 @@
 # run (var.conditional_triggers). Every job runs with the Glue Data Catalog as its
 # Spark catalog (--enable-glue-datacatalog), where a job whose output has a Hive
 # table registers the partitions it wrote. Every job stops after 60 minutes, and
-# gets the alert topic as --ALERT_TOPIC_ARN, where it publishes its own alerts.
+# gets the alert topic as --ALERT_TOPIC_ARN, where it publishes its own alerts. Every
+# job writes its logs to the environment's own log groups (--custom-logGroup-prefix).
+# Each job's execution class, auto scaling, concurrent runs, retries and Owner tag come
+# from its job spec, through var.jobs; each job is also tagged with its own name (Job).
 
 locals {
   common_tags = merge(var.tags, {
@@ -23,14 +26,15 @@ resource "aws_glue_job" "etl" {
   name         = "${var.name_prefix}-${each.key}"
   role_arn     = var.role_arn
   glue_version = "5.0"
-  max_retries  = 0
+  max_retries  = each.value.glue.max_retries
   timeout      = 60
 
   worker_type       = each.value.glue.worker_type
   number_of_workers = each.value.glue.number_of_workers
+  execution_class   = each.value.glue.execution_class
 
   execution_property {
-    max_concurrent_runs = 2
+    max_concurrent_runs = each.value.glue.max_concurrent_runs
   }
 
   command {
@@ -47,12 +51,17 @@ resource "aws_glue_job" "etl" {
       "--TempDir"                          = "s3://${var.scripts_bucket_name}/temp/"
       "--enable-glue-datacatalog"          = "true"
       "--environment"                      = var.environment
+      "--custom-logGroup-prefix"           = var.log_group_prefix
     },
     { for k, v in { "--ALERT_TOPIC_ARN" = var.alert_topic_arn } : k => v if v != null },
+    { for k, v in { "--enable-auto-scaling" = "true" } : k => v if each.value.glue.auto_scaling },
     { for k, v in each.value.arguments : "--${k}" => v },
   )
 
-  tags = local.common_tags
+  tags = merge(local.common_tags, {
+    Job   = each.key
+    Owner = each.value.owner
+  })
 }
 
 resource "aws_glue_workflow" "etl" {

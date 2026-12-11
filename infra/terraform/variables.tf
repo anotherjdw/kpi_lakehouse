@@ -73,6 +73,19 @@ variable "alert_email" {
   sensitive   = true
 }
 
+# Not in prod.tfvars, since this repository is public: CI passes it from the COST_ALERT_EMAIL
+# secret as TF_VAR_cost_alert_email, and a local plan of prod needs TF_VAR_cost_alert_email set.
+variable "cost_alert_email" {
+  description = "Email addresses subscribed to the cost topic, one subscription each."
+  type        = list(string)
+  sensitive   = true
+}
+
+variable "cost_alerts_enabled" {
+  description = "Whether the data product's budget, anomaly monitor and cost topic exist. They cover dev and prod together, so only prod creates them: true in prod, false in dev."
+  type        = bool
+}
+
 variable "schedules_enabled" {
   description = "Whether the Glue workflows' scheduled triggers are enabled. False in dev: the triggers exist but nothing runs on a clock."
   type        = bool

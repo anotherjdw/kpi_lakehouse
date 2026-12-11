@@ -131,3 +131,30 @@ def resolve_processing_dates(
         )
 
     raise ValueError(f"PROCESSING_TYPE must be 'lookback' or 'backfill', not {processing_type!r}")
+
+
+def check_max_days(processing_dates: dict[str, list[str]], max_days: int | None) -> None:
+    """Refuse a run that would read more days from any source than its job spec allows.
+
+    A job's `processing.max_days` caps the days one run reads, so a run started by hand with
+    a wide backfill fails before it reads anything, as a bad date argument does.
+
+    Args:
+        processing_dates: The dates each partitioned source would read, keyed by its alias.
+        max_days: The `--MAX_DAYS` argument; None, for a job with no limit and in local runs
+            and tests, checks nothing.
+
+    Raises:
+        ValueError: If any source's dates exceed `max_days`, naming every such source.
+    """
+    if max_days is None:
+        return
+    over = [
+        f"{alias} ({len(dates)} days)"
+        for alias, dates in processing_dates.items()
+        if len(dates) > max_days
+    ]
+    if over:
+        raise ValueError(
+            f"This run would read more than MAX_DAYS={max_days} days from: {', '.join(over)}."
+        )

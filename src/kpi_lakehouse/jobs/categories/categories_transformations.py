@@ -116,6 +116,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--CATEGORIES_INPUT_PATH", type=str)
     parser.add_argument("--OUTPUT_PATH", type=str)
     parser.add_argument("--PROCESSING_TYPE", type=str)
+    parser.add_argument("--MAX_DAYS", type=int)
     parser.add_argument("--JOB_NAME", type=str)
     parser.add_argument("--JOB_RUN_ID", type=str)
     parser.add_argument("--environment", type=str)

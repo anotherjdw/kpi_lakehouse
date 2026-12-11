@@ -1,4 +1,4 @@
-# main.tf -- CI/CD identities for kpi_lakehouse, and adds the account's CloudTrail trail,
+# main.tf -- CI/CD identities for kpi_lakehouse, the account's CloudTrail trail and billing export,
 # provisioned as code. Creates the GitHub OIDC provider and three least-privilege roles the data
 # product's GitHub Actions workflow assumes: plan (read-only), deploy
 # (apply the main stack), and scripts (upload artifacts). See README.md.
@@ -43,9 +43,26 @@ locals {
   project_rules     = "arn:aws:events:*:${local.account_id}:rule/${local.name_prefix}-*"
   project_alarms    = "arn:aws:cloudwatch:*:${local.account_id}:alarm:${local.name_prefix}-*"
 
-  # The log group Glue writes every job's driver stdout to, which the missed-success
-  # metric filters read. It is shared by every Glue job in the account.
-  glue_output_log_group = "arn:aws:logs:*:${local.account_id}:log-group:/aws-glue/jobs/output"
+  # The environment's own Glue log groups, <prefix>/output and <prefix>/error, which every job
+  # writes to through --custom-logGroup-prefix (modules/finops in the main stack). The
+  # missed-success metric filters read the output group.
+  glue_log_groups       = "arn:aws:logs:*:${local.account_id}:log-group:/aws-glue/${local.name_prefix}/*"
+  glue_output_log_group = "arn:aws:logs:*:${local.account_id}:log-group:/aws-glue/${local.name_prefix}/output"
+
+  # The project's budget and its anomaly monitor and subscription: one for dev and prod together,
+  # created by prod's main stack (cost_alerts_enabled). A budget's name starts with the data
+  # product's name; Cost Explorer's monitors and subscriptions carry its DataProduct tag.
+  project_budgets = "arn:aws:budgets::${local.account_id}:budget/${var.data_product}-*"
+
+  # The account's billing export, created by the first data product's prod bootstrap
+  # (owns_account_resources). Its names hold no project prefix: it is for the whole account.
+  owns_billing_export = local.is_prod && var.owns_account_resources == true
+  billing_bucket      = "billing-export-${local.account_id}-${var.aws_region}"
+  billing_export_name = "cost-and-usage"
+  billing_prefix      = "exports"
+
+  # Where the billing workgroup's queries write their results, in the same bucket.
+  athena_results_prefix = "athena-results"
 
   # The extract's own log group, created by Lambda, which its alarms' metric filters read.
   extract_log_group = "arn:aws:logs:*:${local.account_id}:log-group:/aws/lambda/shop-sim-extract"
@@ -283,6 +300,24 @@ data "aws_iam_policy_document" "plan_permissions" {
     effect    = "Deny"
     actions   = ["glue:GetConnection", "glue:GetConnections"]
     resources = ["*"]
+  }
+
+  # prod's budget, anomaly monitor and anomaly subscription (modules/finops). Read-only; dev
+  # has none, and its plan role doesn't read prod's.
+  dynamic "statement" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      sid    = "ReadCostAlerts"
+      effect = "Allow"
+      actions = [
+        "budgets:ViewBudget",
+        "budgets:ListTagsForResource",
+        "ce:GetAnomalyMonitors",
+        "ce:GetAnomalySubscriptions",
+        "ce:ListTagsForResource",
+      ]
+      resources = ["*"]
+    }
   }
 
   # The shop extract: VPC, subnet and security-group lookups, and refreshing
@@ -604,13 +639,39 @@ data "aws_iam_policy_document" "deploy_permissions" {
     resources = [local.project_alarms]
   }
 
-  # The three log statements below exist only in prod. dev has no alarm, so no metric filter,
-  # no landings log group and no log resource policy (alerts_enabled = false); and each of them
-  # reaches beyond its environment: a filter on the shared Glue output log group, and a log
-  # resource policy, can't be narrowed to one environment's names.
+  # The environment's Glue log groups and their retention (modules/finops), in dev and prod.
+  statement {
+    sid    = "ManageGlueLogGroups"
+    effect = "Allow"
+    actions = [
+      "logs:CreateLogGroup",
+      "logs:DeleteLogGroup",
+      "logs:PutRetentionPolicy",
+      "logs:DeleteRetentionPolicy",
+      "logs:TagResource",
+      "logs:UntagResource",
+      "logs:ListTagsForResource",
+      "logs:TagLogGroup",
+      "logs:UntagLogGroup",
+      "logs:ListTagsLogGroup"
+    ]
+    resources = [local.glue_log_groups]
+  }
 
-  # Their metric filters, on the shared Glue output log group: the filters are named with
-  # the project's prefix, but IAM can only scope these actions to the log group.
+  # Reading a log group back. CloudWatch Logs can't scope this to one log group.
+  statement {
+    sid       = "DescribeLogGroups"
+    effect    = "Allow"
+    actions   = ["logs:DescribeLogGroups"]
+    resources = ["*"]
+  }
+
+  # The three log statements below exist only in prod. dev has no alarm, so no metric filter,
+  # no landings log group and no log resource policy (alerts_enabled = false); and a log
+  # resource policy can't be narrowed to one environment's names.
+
+  # Their metric filters: the filters are named with the project's prefix, but IAM can only
+  # scope these actions to the log group.
   dynamic "statement" {
     for_each = local.is_prod ? [1] : []
     content {
@@ -654,18 +715,99 @@ data "aws_iam_policy_document" "deploy_permissions" {
     }
   }
 
-  # Reading a log group back, and the resource policy that lets EventBridge write to it.
-  # CloudWatch Logs scopes neither to one log group.
+  # The resource policy that lets EventBridge write to the landings log group. CloudWatch Logs
+  # can't scope it to one log group.
   dynamic "statement" {
     for_each = local.is_prod ? [1] : []
     content {
       sid    = "DescribeLogGroupsAndPolicies"
       effect = "Allow"
       actions = [
-        "logs:DescribeLogGroups",
         "logs:PutResourcePolicy",
         "logs:DeleteResourcePolicy",
         "logs:DescribeResourcePolicies"
+      ]
+      resources = ["*"]
+    }
+  }
+
+  # The project's budget (modules/finops), one for dev and prod together, in prod only.
+  dynamic "statement" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      sid    = "ManageCostBudget"
+      effect = "Allow"
+      actions = [
+        "budgets:ModifyBudget",
+        "budgets:ViewBudget",
+        "budgets:TagResource",
+        "budgets:UntagResource",
+        "budgets:ListTagsForResource"
+      ]
+      resources = [local.project_budgets]
+    }
+  }
+
+  # Creating the anomaly monitor and subscription: Cost Explorer has no resource to scope a
+  # create to, so it must carry the data product's DataProduct tag, which the provider's
+  # default tags always set.
+  dynamic "statement" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      sid       = "CreateAnomalyMonitoring"
+      effect    = "Allow"
+      actions   = ["ce:CreateAnomalyMonitor", "ce:CreateAnomalySubscription", "ce:TagResource"]
+      resources = ["*"]
+      condition {
+        test     = "StringEquals"
+        variable = "aws:RequestTag/DataProduct"
+        values   = [var.data_product]
+      }
+    }
+  }
+
+  # Reading, changing and deleting them, only while they carry the data product's tag.
+  dynamic "statement" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      sid    = "ManageAnomalyMonitoring"
+      effect = "Allow"
+      actions = [
+        "ce:GetAnomalyMonitors",
+        "ce:UpdateAnomalyMonitor",
+        "ce:DeleteAnomalyMonitor",
+        "ce:GetAnomalySubscriptions",
+        "ce:UpdateAnomalySubscription",
+        "ce:DeleteAnomalySubscription",
+        "ce:TagResource",
+        "ce:UntagResource",
+        "ce:ListTagsForResource"
+      ]
+      resources = [
+        "arn:aws:ce::${local.account_id}:anomalymonitor/*",
+        "arn:aws:ce::${local.account_id}:anomalysubscription/*",
+      ]
+      condition {
+        test     = "StringEquals"
+        variable = "aws:ResourceTag/DataProduct"
+        values   = [var.data_product]
+      }
+    }
+  }
+
+  # CI's prod job activates the cost allocation tags and asks for one backfill as its last step
+  # (scripts/cost_tags.py): an AWS setting outside Terraform, an approved exception. These
+  # actions apply to the whole account; Cost Explorer can't scope them.
+  dynamic "statement" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      sid    = "ActivateCostAllocationTags"
+      effect = "Allow"
+      actions = [
+        "ce:ListCostAllocationTags",
+        "ce:UpdateCostAllocationTagsStatus",
+        "ce:ListCostAllocationTagBackfillHistory",
+        "ce:StartCostAllocationTagBackfill"
       ]
       resources = ["*"]
     }
@@ -819,6 +961,230 @@ resource "aws_cloudtrail" "management" {
   depends_on = [aws_s3_bucket_policy.trail]
 }
 
+
+# ---------------------------------------------------------------------------
+# Billing export
+# ---------------------------------------------------------------------------
+
+# AWS writes the account's billing line items (Data Exports, CUR 2.0) as parquet files into
+# this bucket, at least once a day, one folder per billing month, each refresh replacing the
+# month's files. The billing database's table reads them in Athena. It serves the whole account,
+# so only the first data product's prod bootstrap creates it (owns_account_resources). The cost
+# allocation tags (DataProduct, Environment, Job, Owner) appear in resource_tags once CI's prod
+# job has activated them.
+
+locals {
+  # The columns the export selects and the table lists, in the same order: enough to answer
+  # "what did this job cost in prod on these days" by service, usage type and resource.
+  billing_columns = [
+    { name = "line_item_usage_start_date", type = "timestamp", comment = "Start of the usage period, UTC." },
+    { name = "line_item_line_item_type", type = "string", comment = "Usage, Tax, Credit, Refund, Fee, ..." },
+    { name = "line_item_product_code", type = "string", comment = "The service, e.g. AWSGlue." },
+    { name = "line_item_usage_type", type = "string", comment = "The usage billed, e.g. EUC1-ETL-DPU-Hour." },
+    { name = "line_item_resource_id", type = "string", comment = "The resource's ID or ARN; blank where none applies." },
+    { name = "line_item_unblended_cost", type = "double", comment = "The cost in USD." },
+    { name = "resource_tags", type = "map<string,string>", comment = "The resource's activated cost allocation tags." },
+  ]
+
+  billing_data = "s3://${local.billing_bucket}/${local.billing_prefix}/${local.billing_export_name}/data"
+}
+
+resource "aws_s3_bucket" "billing" {
+  count = local.owns_billing_export ? 1 : 0
+
+  bucket = local.billing_bucket
+  tags   = { Component = "billing-export" }
+}
+
+resource "aws_s3_bucket_public_access_block" "billing" {
+  count = local.owns_billing_export ? 1 : 0
+
+  bucket                  = aws_s3_bucket.billing[0].id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+# Lets Data Exports write the account's exports, and nothing else: AWS's documented policy.
+data "aws_iam_policy_document" "billing_bucket" {
+  count = local.owns_billing_export ? 1 : 0
+
+  statement {
+    sid    = "EnableAWSDataExportsToWriteToS3"
+    effect = "Allow"
+    principals {
+      type        = "Service"
+      identifiers = ["bcm-data-exports.amazonaws.com"]
+    }
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.billing[0].arn}/*"]
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:aws:bcm-data-exports:us-east-1:${local.account_id}:export/*"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [local.account_id]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "billing" {
+  count = local.owns_billing_export ? 1 : 0
+
+  bucket = aws_s3_bucket.billing[0].id
+  policy = data.aws_iam_policy_document.billing_bucket[0].json
+}
+
+# Data Exports runs in us-east-1 whatever the provider's region: the provider sends its calls
+# there on its own. The files land in the bucket's region.
+resource "aws_bcmdataexports_export" "billing" {
+  count = local.owns_billing_export ? 1 : 0
+
+  export {
+    name        = local.billing_export_name
+    description = "The account's billing line items, for the billing database's table in Athena."
+
+    data_query {
+      query_statement = "SELECT ${join(", ", [for c in local.billing_columns : c.name])} FROM COST_AND_USAGE_REPORT"
+      table_configurations = {
+        COST_AND_USAGE_REPORT = {
+          # AWS adds the account's own billing view to every export; stated here so the
+          # provider finds what it sent.
+          BILLING_VIEW_ARN                      = "arn:aws:billing::${local.account_id}:billingview/primary"
+          TIME_GRANULARITY                      = "DAILY"
+          INCLUDE_RESOURCES                     = "TRUE"
+          INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY = "FALSE"
+          INCLUDE_SPLIT_COST_ALLOCATION_DATA    = "FALSE"
+        }
+      }
+    }
+
+    destination_configurations {
+      s3_destination {
+        s3_bucket = aws_s3_bucket.billing[0].id
+        s3_prefix = local.billing_prefix
+        s3_region = var.aws_region
+
+        s3_output_configurations {
+          format      = "PARQUET"
+          compression = "PARQUET"
+          output_type = "CUSTOM"
+          overwrite   = "OVERWRITE_REPORT"
+        }
+      }
+    }
+
+    refresh_cadence {
+      frequency = "SYNCHRONOUS"
+    }
+  }
+
+  tags = { Component = "billing-export" }
+
+  # Data Exports checks that it may write to the bucket when the export is created.
+  depends_on = [aws_s3_bucket_policy.billing]
+}
+
+resource "aws_glue_catalog_database" "billing" {
+  count = local.owns_billing_export ? 1 : 0
+
+  name        = "billing"
+  description = "The account's billing data, written by Data Exports."
+  tags        = { Component = "billing-export" }
+}
+
+# Partition projection: Athena works out each billing month's folder from the month itself, so
+# a new month needs no partition registered.
+resource "aws_glue_catalog_table" "cost_and_usage" {
+  count = local.owns_billing_export ? 1 : 0
+
+  name          = "cost_and_usage"
+  database_name = aws_glue_catalog_database.billing[0].name
+  description   = "The account's billing line items; billing_period is the billing month, e.g. 2026-12."
+  table_type    = "EXTERNAL_TABLE"
+
+  parameters = {
+    EXTERNAL                                  = "TRUE"
+    classification                            = "parquet"
+    "projection.enabled"                      = "true"
+    "projection.billing_period.type"          = "date"
+    "projection.billing_period.format"        = "yyyy-MM"
+    "projection.billing_period.range"         = "2025-12,NOW"
+    "projection.billing_period.interval"      = "1"
+    "projection.billing_period.interval.unit" = "MONTHS"
+    "storage.location.template"               = "${local.billing_data}/BILLING_PERIOD=$${billing_period}/"
+  }
+
+  partition_keys {
+    name    = "billing_period"
+    type    = "string"
+    comment = "The billing month, yyyy-MM."
+  }
+
+  storage_descriptor {
+    location      = "${local.billing_data}/"
+    input_format  = "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat"
+    output_format = "org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat"
+
+    ser_de_info {
+      serialization_library = "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe"
+    }
+
+    dynamic "columns" {
+      for_each = local.billing_columns
+      content {
+        name    = columns.value.name
+        type    = columns.value.type
+        comment = columns.value.comment
+      }
+    }
+  }
+}
+
+# Athena saves every query's result as a file. The billing workgroup puts them under
+# athena-results/ in the billing bucket, whatever the person querying chooses, and the bucket
+# deletes them after a week: they are copies of billing data, not records to keep.
+resource "aws_athena_workgroup" "billing" {
+  count = local.owns_billing_export ? 1 : 0
+
+  name        = "billing"
+  description = "Queries of the account's billing data (billing.cost_and_usage)."
+
+  configuration {
+    enforce_workgroup_configuration = true
+
+    result_configuration {
+      output_location = "s3://${local.billing_bucket}/${local.athena_results_prefix}/"
+
+      encryption_configuration {
+        encryption_option = "SSE_S3"
+      }
+    }
+  }
+
+  tags = { Component = "billing-export" }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "billing" {
+  count = local.owns_billing_export ? 1 : 0
+
+  bucket = aws_s3_bucket.billing[0].id
+
+  rule {
+    id     = "expire-athena-results"
+    status = "Enabled"
+    filter {
+      prefix = "${local.athena_results_prefix}/"
+    }
+    expiration {
+      days = 7
+    }
+  }
+}
 
 # ---------------------------------------------------------------------------
 # Permissions boundary

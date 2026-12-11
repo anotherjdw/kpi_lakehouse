@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from kpi_lakehouse.utils.python import (
+    check_max_days,
     generate_backfill_date_range,
     generate_lookback_date_range,
     resolve_processing_dates,
@@ -108,3 +109,30 @@ def test_resolve_unknown_processing_type_raises() -> None:
     """Any processing type other than lookback or backfill raises and names the value."""
     with pytest.raises(ValueError, match="must be 'lookback' or 'backfill', not 'daily'"):
         resolve_processing_dates("daily")
+
+
+# --- check_max_days ---
+
+
+def test_max_days_allows_a_run_at_the_limit() -> None:
+    """A source reading exactly MAX_DAYS days passes."""
+    check_max_days({"orders": [_day(-2), _day(-1)]}, 2)
+
+
+def test_max_days_names_every_source_over_the_limit() -> None:
+    """Every source over the limit is named with its days; one within it is not."""
+    dates = {
+        "orders": [_day(-3), _day(-2), _day(-1)],
+        "fx_rates": [_day(-1)],
+        "returns": [_day(-4), _day(-3), _day(-2), _day(-1)],
+    }
+    with pytest.raises(ValueError) as error:
+        check_max_days(dates, 2)
+    assert str(error.value) == (
+        "This run would read more than MAX_DAYS=2 days from: orders (3 days), returns (4 days)."
+    )
+
+
+def test_max_days_without_the_argument_checks_nothing() -> None:
+    """A job with no limit, or a local run or test, passes no --MAX_DAYS: nothing is checked."""
+    check_max_days({"orders": [_day(-3), _day(-2), _day(-1)]}, None)

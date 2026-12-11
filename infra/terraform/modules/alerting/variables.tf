@@ -25,6 +25,11 @@ variable "alert_email" {
   sensitive   = true
 }
 
+variable "run_record_log_group" {
+  description = "The log group Glue writes the jobs' run records to, one stream per run, which the missed-success metric filters read."
+  type        = string
+}
+
 variable "missed_success_alarms" {
   description = "Jobs with a missed-success alarm, keyed by job name: the whole hours without a SUCCEEDED run record before it fires."
   type = map(object({

@@ -12,16 +12,19 @@
 #   dev-run passed on its latest commit and the branch is up to date with main.
 # On the push to main (the merge):
 #   tree-check (main holds exactly the files whose dev-run passed), then prod (Environment
-#   prod, which waits for a reviewer's approval): plan, apply, and upload the code.
+#   prod, which waits for a reviewer's approval): plan, apply, upload the code, and activate
+#   the cost allocation tags (scripts/cost_tags.py).
 #
-# Repository configuration, all written by infra/terraform/bootstrap except ALERT_EMAIL:
+# Repository configuration, all written by infra/terraform/bootstrap except ALERT_EMAIL and
+# COST_ALERT_EMAIL:
 #   - Environments dev and prod, each with secrets AWS_DEPLOY_ROLE_ARN and AWS_SCRIPTS_ROLE_ARN
 #     holding that environment's roles; prod has a required reviewer and admits only main,
 #     dev admits only pull-request runs;
 #   - repository secret AWS_PLAN_ROLE_ARN (prod's read-only plan role, for the pull request's
 #     plan) and repository variable AWS_REGION;
-#   - repository secret ALERT_EMAIL, set by hand: the addresses subscribed to prod's alert
-#     topic, kept out of the public repository and out of Terraform's state.
+#   - repository secrets ALERT_EMAIL and COST_ALERT_EMAIL, set by hand: the addresses
+#     subscribed to prod's alert topic and cost topic, kept out of the public repository and
+#     out of the bootstrap's state.
 name: CI/CD
 
 on:
@@ -123,8 +126,8 @@ jobs:
 
   # What the merge would change in prod, for the reviewer. Read-only: prod's plan role
   # accepts a pull request's token, but reads no data and writes only the state's lock.
-  # A pull request can't use the prod Environment, so the role and the alert addresses come
-  # from repository secrets.
+  # A pull request can't use the prod Environment, so the role and the alert and cost alert
+  # addresses come from repository secrets.
   plan:
     name: plan
     needs: [quality, terraform]
@@ -160,6 +163,7 @@ jobs:
         working-directory: infra/terraform
         env:
           TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+          TF_VAR_cost_alert_email: ${{ secrets.COST_ALERT_EMAIL }}
         run: terraform plan -var-file=prod.tfvars -out=tfplan
 
       - name: Render plan text
@@ -450,6 +454,7 @@ jobs:
         working-directory: infra/terraform
         env:
           TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+          TF_VAR_cost_alert_email: ${{ secrets.COST_ALERT_EMAIL }}
         run: terraform plan -var-file=prod.tfvars -out=tfplan
 
       - name: Terraform apply
@@ -485,3 +490,16 @@ jobs:
             aws s3 cp "${job_dir}${job_name}.py" \
               "s3://$SCRIPTS_BUCKET/scripts/${job_name}/${job_name}.py"
           done
+
+      # Last, so a failure here can't stop the code from reaching prod. A tag key AWS hasn't
+      # seen yet, or a backfill AWS won't take now, is named in the log and doesn't fail it.
+      - name: Configure AWS credentials (prod's deploy role, for the cost allocation tags)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Activate the cost allocation tags and backfill them once
+        run: |
+          pip install "boto3>=1.34"
+          python -m scripts.cost_tags

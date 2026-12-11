@@ -47,6 +47,28 @@ module "iam" {
   ingestion_enabled       = var.ingestion_enabled
 }
 
+# The cost controls: the environment's Glue log groups with their retention, and in prod the
+# budget, the anomaly monitor and the cost topic. The four values below are the ones the tool's
+# finops_settings.yaml will hold; here they are written by hand.
+module "finops" {
+  source = "./modules/finops"
+
+  name_prefix         = local.name_prefix
+  data_product        = var.data_product
+  environment         = var.environment
+  cost_alerts_enabled = var.cost_alerts_enabled
+  cost_alert_email    = var.cost_alerts_enabled ? var.cost_alert_email : []
+  tags                = var.tags
+
+  monthly_budget_usd = 25
+  budget_alert_percentages = {
+    actual     = [80, 100]
+    forecasted = [100]
+  }
+  log_retention_days = 30
+  anomaly_alert_usd  = 5
+}
+
 module "catalog" {
   source = "./modules/catalog"
 
@@ -412,6 +434,7 @@ module "glue" {
   scripts_bucket_name = module.s3.bucket_names["scripts"]
   alert_topic_arn     = var.alerts_enabled ? module.alerting.topic_arn : null
   schedules_enabled   = var.schedules_enabled
+  log_group_prefix    = module.finops.glue_log_group_prefix
   tags                = var.tags
 
   # ---------------------------------------------------------------------------
@@ -419,60 +442,95 @@ module "glue" {
   # >>> AMEND:JOBS
   jobs = {
     categories = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 2
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 2
+        worker_type         = "G.1X"
       }
       arguments = {
         CATEGORIES_INPUT_PATH = "s3://${module.s3.bucket_names["raw"]}/categories/"
+        COST_PER_HOUR_USD     = "0.88"
+        MAX_DAYS              = "1"
         OUTPUT_PATH           = "s3://${module.s3.bucket_names["preprocessed"]}/category/"
         PROCESSING_TYPE       = "backfill"
       }
     }
     customers = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 10
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 5
+        worker_type         = "G.1X"
       }
       arguments = {
+        COST_PER_HOUR_USD       = "2.2"
         CUSTOMERS_INPUT_PATH    = "s3://${module.s3.bucket_names["raw"]}/customers/"
         CUSTOMERS_LOOKBACK_DAYS = "9"
+        MAX_DAYS                = "9"
         OUTPUT_PATH             = "s3://${module.s3.bucket_names["preprocessed"]}/customers/"
         OUTPUT_TABLE            = "${module.catalog.table_names["preprocessed/customers"]}"
         PROCESSING_TYPE         = "lookback"
       }
     }
     dim_customer = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 5
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 5
+        worker_type         = "G.1X"
       }
       arguments = {
+        COST_PER_HOUR_USD       = "2.2"
         CUSTOMERS_INPUT_PATH    = "s3://${module.s3.bucket_names["preprocessed"]}/customers/"
         CUSTOMERS_LOOKBACK_DAYS = "1095"
+        MAX_DAYS                = "1095"
         OUTPUT_PATH             = "s3://${module.s3.bucket_names["processed"]}/dim_customer/"
         OUTPUT_TABLE            = "${module.catalog.table_names["processed/dim_customer"]}"
         PROCESSING_TYPE         = "lookback"
       }
     }
     dim_dates = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 2
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "FLEX"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 2
+        worker_type         = "G.1X"
       }
       arguments = {
-        DATES_INPUT_PATH = "s3://${module.s3.bucket_names["raw"]}/dates/"
-        OUTPUT_PATH      = "s3://${module.s3.bucket_names["preprocessed"]}/dim_dates/"
-        PROCESSING_TYPE  = "backfill"
+        COST_PER_HOUR_USD = "0.58"
+        DATES_INPUT_PATH  = "s3://${module.s3.bucket_names["raw"]}/dates/"
+        MAX_DAYS          = "1"
+        OUTPUT_PATH       = "s3://${module.s3.bucket_names["preprocessed"]}/dim_dates/"
+        PROCESSING_TYPE   = "backfill"
       }
     }
     dim_product = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 5
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 5
+        worker_type         = "G.1X"
       }
       arguments = {
         CATEGORIES_INPUT_PATH  = "s3://${module.s3.bucket_names["preprocessed"]}/category/"
+        COST_PER_HOUR_USD      = "2.2"
+        MAX_DAYS               = "550"
         OUTPUT_PATH            = "s3://${module.s3.bucket_names["processed"]}/dim_product/"
         OUTPUT_TABLE           = "${module.catalog.table_names["processed/dim_product"]}"
         PROCESSING_TYPE        = "lookback"
@@ -481,15 +539,22 @@ module "glue" {
       }
     }
     fact_order_line = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 5
-        worker_type       = "G.1X"
+        auto_scaling        = true
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 5
+        worker_type         = "G.1X"
       }
       arguments = {
+        COST_PER_HOUR_USD          = "2.2"
         DIM_CUSTOMER_INPUT_PATH    = "s3://${module.s3.bucket_names["processed"]}/dim_customer/"
         DIM_CUSTOMER_LOOKBACK_DAYS = "550"
         DIM_PRODUCT_INPUT_PATH     = "s3://${module.s3.bucket_names["processed"]}/dim_product/"
         DIM_PRODUCT_LOOKBACK_DAYS  = "550"
+        MAX_DAYS                   = "550"
         ORDERS_INPUT_PATH          = "s3://${module.s3.bucket_names["preprocessed"]}/orders/"
         ORDERS_LOOKBACK_DAYS       = "52"
         ORDER_ITEMS_INPUT_PATH     = "s3://${module.s3.bucket_names["preprocessed"]}/order_items/"
@@ -504,13 +569,20 @@ module "glue" {
       }
     }
     fact_session = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 2
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 2
+        worker_type         = "G.1X"
       }
       arguments = {
+        COST_PER_HOUR_USD          = "0.88"
         DIM_CUSTOMER_INPUT_PATH    = "s3://${module.s3.bucket_names["processed"]}/dim_customer/"
         DIM_CUSTOMER_LOOKBACK_DAYS = "1095"
+        MAX_DAYS                   = "1095"
         OUTPUT_PATH                = "s3://${module.s3.bucket_names["processed"]}/fact_session/"
         OUTPUT_TABLE               = "${module.catalog.table_names["processed/fact_session"]}"
         PROCESSING_TYPE            = "lookback"
@@ -519,85 +591,127 @@ module "glue" {
       }
     }
     fx_rates = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 2
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 2
+        worker_type         = "G.1X"
       }
       arguments = {
+        COST_PER_HOUR_USD      = "0.88"
         DATES_INPUT_PATH       = "s3://${module.s3.bucket_names["raw"]}/dates/"
         FX_RATES_INPUT_PATH    = "s3://${module.s3.bucket_names["raw"]}/fx_rates/"
         FX_RATES_LOOKBACK_DAYS = "21"
+        MAX_DAYS               = "21"
         OUTPUT_PATH            = "s3://${module.s3.bucket_names["preprocessed"]}/fx_rates/"
         OUTPUT_TABLE           = "${module.catalog.table_names["preprocessed/fx_rates"]}"
         PROCESSING_TYPE        = "lookback"
       }
     }
     kpi_channel_performance = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 2
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 2
+        worker_type         = "G.1X"
       }
       arguments = {
+        COST_PER_HOUR_USD             = "0.88"
         FACT_ORDER_LINE_INPUT_PATH    = "s3://${module.s3.bucket_names["processed"]}/fact_order_line/"
         FACT_ORDER_LINE_LOOKBACK_DAYS = "52"
         FACT_SESSION_INPUT_PATH       = "s3://${module.s3.bucket_names["processed"]}/fact_session/"
         FACT_SESSION_LOOKBACK_DAYS    = "52"
         MARKETING_SPEND_INPUT_PATH    = "s3://${module.s3.bucket_names["preprocessed"]}/marketing_spend/"
         MARKETING_SPEND_LOOKBACK_DAYS = "52"
+        MAX_DAYS                      = "52"
         OUTPUT_PATH                   = "s3://${module.s3.bucket_names["processed"]}/kpi_channel_performance/"
         OUTPUT_TABLE                  = "${module.catalog.table_names["processed/kpi_channel_performance"]}"
         PROCESSING_TYPE               = "lookback"
       }
     }
     kpi_daily_sales = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 2
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 2
+        worker_type         = "G.1X"
       }
       arguments = {
+        COST_PER_HOUR_USD             = "0.88"
         FACT_ORDER_LINE_INPUT_PATH    = "s3://${module.s3.bucket_names["processed"]}/fact_order_line/"
         FACT_ORDER_LINE_LOOKBACK_DAYS = "52"
+        MAX_DAYS                      = "58"
         OUTPUT_PATH                   = "s3://${module.s3.bucket_names["processed"]}/kpi_daily_sales/"
         OUTPUT_TABLE                  = "${module.catalog.table_names["processed/kpi_daily_sales"]}"
         PROCESSING_TYPE               = "lookback"
       }
     }
     kpi_return_rate = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 2
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 2
+        worker_type         = "G.1X"
       }
       arguments = {
+        COST_PER_HOUR_USD             = "0.88"
         DIM_PRODUCT_INPUT_PATH        = "s3://${module.s3.bucket_names["processed"]}/dim_product/"
         DIM_PRODUCT_LOOKBACK_DAYS     = "1095"
         FACT_ORDER_LINE_INPUT_PATH    = "s3://${module.s3.bucket_names["processed"]}/fact_order_line/"
         FACT_ORDER_LINE_LOOKBACK_DAYS = "84"
+        MAX_DAYS                      = "1095"
         OUTPUT_PATH                   = "s3://${module.s3.bucket_names["processed"]}/kpi_return_rate/"
         OUTPUT_TABLE                  = "${module.catalog.table_names["processed/kpi_return_rate"]}"
         PROCESSING_TYPE               = "lookback"
       }
     }
     marketing_spend = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 2
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 2
+        worker_type         = "G.1X"
       }
       arguments = {
+        COST_PER_HOUR_USD             = "0.88"
         FX_RATES_INPUT_PATH           = "s3://${module.s3.bucket_names["preprocessed"]}/fx_rates/"
         FX_RATES_LOOKBACK_DAYS        = "9"
         MARKETING_SPEND_INPUT_PATH    = "s3://${module.s3.bucket_names["raw"]}/marketing_spend/"
         MARKETING_SPEND_LOOKBACK_DAYS = "9"
+        MAX_DAYS                      = "9"
         OUTPUT_PATH                   = "s3://${module.s3.bucket_names["preprocessed"]}/marketing_spend/"
         OUTPUT_TABLE                  = "${module.catalog.table_names["preprocessed/marketing_spend"]}"
         PROCESSING_TYPE               = "lookback"
       }
     }
     order_items = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 2
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 2
+        worker_type         = "G.1X"
       }
       arguments = {
+        COST_PER_HOUR_USD         = "0.88"
+        MAX_DAYS                  = "26"
         ORDERS_INPUT_PATH         = "s3://${module.s3.bucket_names["preprocessed"]}/orders/"
         ORDERS_LOOKBACK_DAYS      = "21"
         ORDER_ITEMS_INPUT_PATH    = "s3://${module.s3.bucket_names["raw"]}/order_items/"
@@ -608,13 +722,20 @@ module "glue" {
       }
     }
     orders = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 2
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 2
+        worker_type         = "G.1X"
       }
       arguments = {
+        COST_PER_HOUR_USD      = "0.88"
         FX_RATES_INPUT_PATH    = "s3://${module.s3.bucket_names["preprocessed"]}/fx_rates/"
         FX_RATES_LOOKBACK_DAYS = "67"
+        MAX_DAYS               = "67"
         ORDERS_INPUT_PATH      = "s3://${module.s3.bucket_names["raw"]}/orders/"
         ORDERS_LOOKBACK_DAYS   = "21"
         OUTPUT_PATH            = "s3://${module.s3.bucket_names["preprocessed"]}/orders/"
@@ -623,11 +744,18 @@ module "glue" {
       }
     }
     products = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 2
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 2
+        worker_type         = "G.1X"
       }
       arguments = {
+        COST_PER_HOUR_USD      = "0.88"
+        MAX_DAYS               = "9"
         OUTPUT_PATH            = "s3://${module.s3.bucket_names["preprocessed"]}/products/"
         OUTPUT_TABLE           = "${module.catalog.table_names["preprocessed/products"]}"
         PROCESSING_TYPE        = "lookback"
@@ -636,11 +764,18 @@ module "glue" {
       }
     }
     returns = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 2
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 2
+        worker_type         = "G.1X"
       }
       arguments = {
+        COST_PER_HOUR_USD         = "0.88"
+        MAX_DAYS                  = "73"
         ORDER_ITEMS_INPUT_PATH    = "s3://${module.s3.bucket_names["preprocessed"]}/order_items/"
         ORDER_ITEMS_LOOKBACK_DAYS = "52"
         OUTPUT_PATH               = "s3://${module.s3.bucket_names["preprocessed"]}/returns/"
@@ -651,11 +786,18 @@ module "glue" {
       }
     }
     session_events = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 2
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 2
+        worker_type         = "G.1X"
       }
       arguments = {
+        COST_PER_HOUR_USD            = "0.88"
+        MAX_DAYS                     = "9"
         OUTPUT_PATH                  = "s3://${module.s3.bucket_names["preprocessed"]}/session_events/"
         OUTPUT_TABLE                 = "${module.catalog.table_names["preprocessed/session_events"]}"
         PROCESSING_TYPE              = "lookback"
@@ -664,11 +806,18 @@ module "glue" {
       }
     }
     sessions = {
+      owner = "data-engineering"
       glue = {
-        number_of_workers = 2
-        worker_type       = "G.1X"
+        auto_scaling        = false
+        execution_class     = "STANDARD"
+        max_concurrent_runs = 2
+        max_retries         = 0
+        number_of_workers   = 2
+        worker_type         = "G.1X"
       }
       arguments = {
+        COST_PER_HOUR_USD            = "0.88"
+        MAX_DAYS                     = "9"
         OUTPUT_PATH                  = "s3://${module.s3.bucket_names["preprocessed"]}/sessions/"
         OUTPUT_TABLE                 = "${module.catalog.table_names["preprocessed/sessions"]}"
         PROCESSING_TYPE              = "lookback"
@@ -712,6 +861,8 @@ module "alerting" {
   environment  = var.environment
   alert_email  = var.alerts_enabled ? var.alert_email : []
   tags         = var.tags
+
+  run_record_log_group = module.finops.run_record_log_group
 
   # None while the Glue workflow runs weekly: a CloudWatch alarm can look back at most 7 days
   # (168 hours), too short to catch a missed weekly run. Failed and stopped runs still alert:
