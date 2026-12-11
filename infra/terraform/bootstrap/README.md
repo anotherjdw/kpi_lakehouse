@@ -13,7 +13,12 @@ Actions assumes via OIDC (no long-lived AWS keys are ever stored in the repo): a
 role that only uploads to the scripts bucket. It also creates the environment's permissions
 boundary, which every role of the main stack carries, so it must be applied before the main
 stack. In `prod` only, it also creates the account's GitHub OIDC provider and the CloudTrail
-trail used in alerting and observability; `dev` reads the provider `prod` created.
+trail used in alerting and observability; `dev` reads the provider `prod` created. With
+`owns_account_resources = true`, `prod` also creates the account's billing export: a bucket
+`billing-export-<account id>-<region>` that AWS writes the account's billing line items to every
+day, and the table `billing.cost_and_usage` over it, for Athena. Query it in the Athena
+workgroup `billing`, which keeps each query's result under `athena-results/` in that bucket for 7
+days.
 It is applied once per environment, each with its own Terraform state, separate from the main
 stack's -- the `deploy` role it creates is what applies the main stack, so it must never be
 created by the stack it applies.
@@ -68,7 +73,13 @@ created by the stack it applies.
    which earlier versions reject, and CI installs the same version. The state key is given
    at `init`, since a backend block can't read variables, and `environment` has no default.
 
-   `prod`'s apply also names the GitHub user who approves each deploy to `prod`.
+   `prod`'s apply also names the GitHub user who approves each deploy to `prod`, and whether
+   this data product owns the account's billing export: `true` for the first data product in
+   the account, `false` for any other, whose apply would otherwise fail on the existing export.
+
+   The billing export, the tag activation CI runs after each deploy to `prod`, and any query of
+   the billing data need the account's root user to have turned on **IAM user and role access
+   to Billing information** (Account settings), once per account.
 
    **A repository set up before this bootstrap wrote its settings** (step 5) keeps some by-hand
    versions, which clash with Terraform's. Before `prod`'s apply, delete the repository variable
@@ -80,7 +91,7 @@ created by the stack it applies.
    cd infra/terraform/bootstrap
    export GITHUB_TOKEN=<token>
    terraform init -reconfigure -backend-config="key=kpi_lakehouse/prod/bootstrap/terraform.tfstate"
-   terraform apply -var 'github_repo=<owner>/<repo>' -var 'environment=prod' -var 'prod_reviewer=<user>'
+   terraform apply -var 'github_repo=<owner>/<repo>' -var 'environment=prod' -var 'prod_reviewer=<user>' -var 'owns_account_resources=true'
    terraform init -reconfigure -backend-config="key=kpi_lakehouse/dev/bootstrap/terraform.tfstate"
    terraform apply -var 'github_repo=<owner>/<repo>' -var 'environment=dev'
    ```
@@ -103,9 +114,10 @@ created by the stack it applies.
    The required review, not the trust policy alone, is what pauses a deploy to `prod` for
    approval; the trust policy only ensures `prod`'s roles can't be assumed by a job that
    isn't bound to the `prod` Environment.
-6. Add the repository **secret** `ALERT_EMAIL` (Settings → Secrets and variables → Actions):
-   the addresses subscribed to `prod`'s alert topic, as a JSON list, e.g.
-   `["you@example.com"]`. It stays out of Terraform, whose state would hold it, and out of the
+6. Add the repository **secrets** `ALERT_EMAIL` and `COST_ALERT_EMAIL` (Settings → Secrets
+   and variables → Actions): the addresses subscribed to `prod`'s alert topic and to its cost
+   topic (budget and cost anomaly alerts), each as a JSON list, e.g. `["you@example.com"]`.
+   They stay out of the bootstrap's Terraform, whose state would hold them, and out of the
    public repository. Then push.
 
 ## Re-applying
@@ -136,7 +148,7 @@ with its key, then `apply` with its `environment`. Routine deploys never touch t
   import:
 
   ```bash
-  terraform import -var 'github_repo=<owner>/<repo>' -var 'environment=prod' -var 'prod_reviewer=<user>' 'aws_iam_openid_connect_provider.github[0]' "arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):oidc-provider/token.actions.githubusercontent.com"
+  terraform import -var 'github_repo=<owner>/<repo>' -var 'environment=prod' -var 'prod_reviewer=<user>' -var 'owns_account_resources=true' 'aws_iam_openid_connect_provider.github[0]' "arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):oidc-provider/token.actions.githubusercontent.com"
   ```
 
 ## Teardown
@@ -151,7 +163,7 @@ cd infra/terraform/bootstrap
 terraform init -reconfigure -backend-config="key=kpi_lakehouse/dev/bootstrap/terraform.tfstate"
 terraform destroy -var 'github_repo=<owner>/<repo>' -var 'environment=dev'
 terraform init -reconfigure -backend-config="key=kpi_lakehouse/prod/bootstrap/terraform.tfstate"
-terraform destroy -var 'github_repo=<owner>/<repo>' -var 'environment=prod' -var 'prod_reviewer=<user>'
+terraform destroy -var 'github_repo=<owner>/<repo>' -var 'environment=prod' -var 'prod_reviewer=<user>' -var 'owns_account_resources=true'
 ```
 
 Before running it:
@@ -169,13 +181,17 @@ Before running it:
 
    ```bash
    terraform state rm 'aws_iam_openid_connect_provider.github[0]'
-   terraform destroy -var 'github_repo=<owner>/<repo>' -var 'environment=prod' -var 'prod_reviewer=<user>'
+   terraform destroy -var 'github_repo=<owner>/<repo>' -var 'environment=prod' -var 'prod_reviewer=<user>' -var 'owns_account_resources=true'
    ```
 
-3. **The GitHub settings go with it.** Each `destroy` deletes its Environment and that
+3. **The billing export is account-wide.** With `owns_account_resources = true`, `prod`'s
+   `destroy` deletes the account's billing export, the `billing` table and the `billing`
+   workgroup, which every data product in the account uses. The bucket must be empty first, or
+   the destroy fails on it.
+4. **The GitHub settings go with it.** Each `destroy` deletes its Environment and that
    Environment's secrets, and `prod`'s also the repository secret `AWS_PLAN_ROLE_ARN`, the
    variable `AWS_REGION` and the ruleset on `main`. `GITHUB_TOKEN` must be set, as for the
-   applies. `ALERT_EMAIL`, set by hand, stays until you delete it.
+   applies. `ALERT_EMAIL` and `COST_ALERT_EMAIL`, set by hand, stay until you delete them.
 
 Terraform detaches each role's managed policy and deletes it in order, so no manual
 cleanup of the policies is required.

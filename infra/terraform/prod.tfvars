@@ -25,7 +25,8 @@ db_cluster_resource_id = "cluster-JQKP36472IYVAEQUU7VJ2VSLVA"
 
 db_host = "shop-sim.cluster-cvekg644yyid.eu-central-1.rds.amazonaws.com"
 
-schedules_enabled = true
-alerts_enabled    = true
-data_expiry_days  = null
-ingestion_enabled = true
+schedules_enabled   = true
+alerts_enabled      = true
+data_expiry_days    = null
+ingestion_enabled   = true
+cost_alerts_enabled = true

@@ -8,7 +8,8 @@
 # run (var.conditional_triggers). Every job runs with the Glue Data Catalog as its
 # Spark catalog (--enable-glue-datacatalog), where a job whose output has a Hive
 # table registers the partitions it wrote. Every job stops after 60 minutes, and
-# gets the alert topic as --ALERT_TOPIC_ARN, where it publishes its own alerts.
+# gets the alert topic as --ALERT_TOPIC_ARN, where it publishes its own alerts. Every
+# job writes its logs to the environment's own log groups (--custom-logGroup-prefix).
 
 locals {
   common_tags = merge(var.tags, {
@@ -47,6 +48,7 @@ resource "aws_glue_job" "etl" {
       "--TempDir"                          = "s3://${var.scripts_bucket_name}/temp/"
       "--enable-glue-datacatalog"          = "true"
       "--environment"                      = var.environment
+      "--custom-logGroup-prefix"           = var.log_group_prefix
     },
     { for k, v in { "--ALERT_TOPIC_ARN" = var.alert_topic_arn } : k => v if v != null },
     { for k, v in each.value.arguments : "--${k}" => v },

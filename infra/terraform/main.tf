@@ -47,6 +47,28 @@ module "iam" {
   ingestion_enabled       = var.ingestion_enabled
 }
 
+# The cost controls: the environment's Glue log groups with their retention, and in prod the
+# budget, the anomaly monitor and the cost topic. The four values below are the ones the tool's
+# finops_settings.yaml will hold; here they are written by hand.
+module "finops" {
+  source = "./modules/finops"
+
+  name_prefix         = local.name_prefix
+  data_product        = var.data_product
+  environment         = var.environment
+  cost_alerts_enabled = var.cost_alerts_enabled
+  cost_alert_email    = var.cost_alerts_enabled ? var.cost_alert_email : []
+  tags                = var.tags
+
+  monthly_budget_usd = 25
+  budget_alert_percentages = {
+    actual     = [80, 100]
+    forecasted = [100]
+  }
+  log_retention_days = 30
+  anomaly_alert_usd  = 5
+}
+
 module "catalog" {
   source = "./modules/catalog"
 
@@ -412,6 +434,7 @@ module "glue" {
   scripts_bucket_name = module.s3.bucket_names["scripts"]
   alert_topic_arn     = var.alerts_enabled ? module.alerting.topic_arn : null
   schedules_enabled   = var.schedules_enabled
+  log_group_prefix    = module.finops.glue_log_group_prefix
   tags                = var.tags
 
   # ---------------------------------------------------------------------------
@@ -712,6 +735,8 @@ module "alerting" {
   environment  = var.environment
   alert_email  = var.alerts_enabled ? var.alert_email : []
   tags         = var.tags
+
+  run_record_log_group = module.finops.run_record_log_group
 
   # None while the Glue workflow runs weekly: a CloudWatch alarm can look back at most 7 days
   # (168 hours), too short to catch a missed weekly run. Failed and stopped runs still alert:

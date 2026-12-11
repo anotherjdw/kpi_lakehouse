@@ -66,6 +66,11 @@ variable "alert_topic_arn" {
   type        = string
 }
 
+variable "log_group_prefix" {
+  description = "Passed to every job as --custom-logGroup-prefix: Glue writes the job's logs to <prefix>/output and <prefix>/error instead of the account's shared /aws-glue/jobs/ groups."
+  type        = string
+}
+
 variable "schedules_enabled" {
   description = "Whether each workflow's scheduled trigger is enabled. A disabled trigger exists but never starts its workflow."
   type        = bool
