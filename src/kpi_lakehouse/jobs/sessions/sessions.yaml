@@ -5,6 +5,8 @@
 # tests/end_to_end/test_sessions_e2e.py and tests/fixtures/sessions/.
 job:
   name: sessions
+  # The team responsible for this job, written as its Owner tag.
+  owner: data-engineering
   description: Aggregate data source for session events.
   # The review of this job's test data: null until you review it, then the line that
   # `make review JOB=sessions` prints. No tool writes it.
@@ -14,8 +16,20 @@ job:
     number_of_workers: 2
     # Glue stops a run after this many minutes, as TIMEOUT: 2 to 10079, or null for 60.
     timeout_minutes: null
+    # standard, or flex: spare capacity at a lower price, where a run may wait to start;
+    # G.1X and G.2X only.
+    execution_class: standard
+    # true lets Glue add and remove workers during a run, up to number_of_workers.
+    auto_scaling: false
+    # Runs of this job at the same time: 1 to 5, or null for 2.
+    max_concurrent_runs: null
+    # Times Glue starts a failed run again: 0 to 3, or null for 0.
+    max_retries: null
   processing:
     type: lookback        # lookback | backfill; applies to every source's dates
+    # The most days one run may read from any source: 1 to 3660, or null for no limit.
+    # A run that would read more fails.
+    max_days: 9
   alerting:
     # Alert when this job has written no SUCCEEDED run record for this many hours.
     # Set it to the gap between scheduled runs plus 2 hours (26 for a daily job), or null for no alarm.

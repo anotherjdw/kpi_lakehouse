@@ -11,11 +11,16 @@ variable "environment" {
 }
 
 variable "jobs" {
-  description = "ETL jobs keyed by job name: Glue workers, and the job's Glue arguments (names without '--'). Rebuilt from the job specs by engineering-automation."
+  description = "ETL jobs keyed by job name: the team that owns the job (its Owner tag), its Glue settings, and its Glue arguments (names without '--'). Rebuilt from the job specs by engineering-automation."
   type = map(object({
+    owner = string
     glue = object({
-      worker_type       = string
-      number_of_workers = number
+      worker_type         = string
+      number_of_workers   = number
+      execution_class     = string
+      auto_scaling        = bool
+      max_concurrent_runs = number
+      max_retries         = number
     })
     arguments = map(string)
   }))

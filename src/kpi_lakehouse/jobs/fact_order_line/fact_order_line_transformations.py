@@ -605,6 +605,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--SESSIONS_LOOKBACK_DAYS", type=int)
     parser.add_argument("--SESSIONS_START_DATE", type=str)
     parser.add_argument("--SESSIONS_END_DATE", type=str)
+    parser.add_argument("--MAX_DAYS", type=int)
     parser.add_argument("--JOB_NAME", type=str)
     parser.add_argument("--JOB_RUN_ID", type=str)
     parser.add_argument("--environment", type=str)

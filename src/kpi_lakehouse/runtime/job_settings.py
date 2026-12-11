@@ -6,7 +6,9 @@ not this file.
 Each job's `run()` parses its arguments and resolves its processing dates, then opens
 `job_run()`, which emits exactly one record per run, whether it succeeded, failed, was
 stopped or timed out, and wraps each of read, transform and write in `phase()`. A run that
-doesn't succeed also publishes one alert to the project's SNS topic.
+doesn't succeed also publishes one alert to the project's SNS topic. Given the job's
+`--COST_PER_HOUR_USD`, the record also carries the run's estimated cost; the billed cost
+reaches the billing export a day or so later.
 
 Two deliberate omissions, decided rather than overlooked:
     * No `GlueContext` / `DynamicFrame`. Every read and write in this package
@@ -50,6 +52,9 @@ TIMEOUT_MARGIN_SECONDS = 60.0
 # Glue's states for a run being stopped, or stopped.
 STOP_STATES = ("STOPPING", "STOPPED")
 
+# Glue bills a run for at least this long, whatever its duration.
+MIN_BILLED_SECONDS = 60.0
+
 
 class SnsClient(Protocol):
     """The one SNS call `job_run` makes, typed here since boto3's SNS stubs aren't installed."""
@@ -88,6 +93,8 @@ class RunRecord:
     error_type: str | None = None
     error_message: str | None = None
     traceback: str | None = None
+    estimated_cost_usd: float | None = None
+    estimate_is_upper_bound: bool | None = None
     metrics: dict[str, Any] = field(default_factory=dict)
 
 
@@ -99,10 +106,17 @@ class _RecordOnce:
     record.
     """
 
-    def __init__(self, record: RunRecord, topic_arn: str | None, started: float) -> None:
+    def __init__(
+        self,
+        record: RunRecord,
+        topic_arn: str | None,
+        started: float,
+        cost_per_hour: float | None,
+    ) -> None:
         self.record = record
         self.topic_arn = topic_arn
         self.started = started
+        self.cost_per_hour = cost_per_hour
         self.done = False
         self._lock = threading.Lock()
 
@@ -137,6 +151,10 @@ class _RecordOnce:
             record.traceback = trace
             record.finished_at = _utc_now_iso()
             record.duration_seconds = round(time.monotonic() - self.started, 3)
+            if self.cost_per_hour is not None:
+                record.estimated_cost_usd = estimated_cost(
+                    record.duration_seconds, self.cost_per_hour
+                )
             emit_run_record(record)
             if self.topic_arn and status != "SUCCEEDED":
                 publish_alert(record, self.topic_arn)
@@ -185,6 +203,10 @@ def job_run(
     runs and tests) nothing is published and no watcher starts. A failed publish is printed
     on its own line and never replaces the job's error.
 
+    With the `--COST_PER_HOUR_USD` argument the record gains `estimated_cost_usd`, and
+    `estimate_is_upper_bound` says whether the job runs with auto scaling, whose rate assumes
+    every worker it may use. Without it (local runs and tests) both stay null.
+
     Args:
         job_name: The job's name, i.e. its module name under `jobs/`. This is not
             the Glue resource name, which carries the `<product>-<env>` prefix and
@@ -206,7 +228,8 @@ def job_run(
         environment=args.environment,
     )
     topic_arn = alert_topic_arn()
-    ending = _RecordOnce(record, topic_arn, time.monotonic())
+    cost_per_hour, record.estimate_is_upper_bound = cost_rate()
+    ending = _RecordOnce(record, topic_arn, time.monotonic(), cost_per_hour)
     stop_watching = threading.Event()
     if topic_arn and record.glue_job_name and record.glue_run_id:
         threading.Thread(
@@ -333,6 +356,43 @@ def alert_topic_arn(argv: list[str] | None = None) -> str | None:
     parser.add_argument("--ALERT_TOPIC_ARN", type=str)
     arn: str | None = parser.parse_known_args(argv)[0].ALERT_TOPIC_ARN
     return arn or None
+
+
+def cost_rate(argv: list[str] | None = None) -> tuple[float | None, bool | None]:
+    """Read the job's estimated cost per hour, and whether it is an upper bound.
+
+    Read here, with its own parser, like `--ALERT_TOPIC_ARN`, so no job's `parse_arguments`
+    declares them: `--COST_PER_HOUR_USD`, which Terraform works out from the job's workers and
+    execution class, and Glue's own `--enable-auto-scaling`.
+
+    Args:
+        argv: The arguments to read; the process's own when None.
+
+    Returns:
+        The cost per hour in USD and whether the job runs with auto scaling, or
+        `(None, None)` when `--COST_PER_HOUR_USD` isn't given, as in local runs and tests.
+    """
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--COST_PER_HOUR_USD", type=float)
+    parser.add_argument("--enable-auto-scaling", type=str)
+    args = parser.parse_known_args(argv)[0]
+    if args.COST_PER_HOUR_USD is None:
+        return None, None
+    rate: float = args.COST_PER_HOUR_USD
+    return rate, args.enable_auto_scaling == "true"
+
+
+def estimated_cost(duration_seconds: float, cost_per_hour: float) -> float:
+    """Estimate what a run cost, as Glue bills it: per second, for at least a minute.
+
+    Args:
+        duration_seconds: How long the run took, as the driver measured it.
+        cost_per_hour: The job's `--COST_PER_HOUR_USD`.
+
+    Returns:
+        The estimated cost in USD, rounded to 4 decimals.
+    """
+    return round(max(duration_seconds, MIN_BILLED_SECONDS) / 3600 * cost_per_hour, 4)
 
 
 def publish_alert(record: RunRecord, topic_arn: str) -> None:

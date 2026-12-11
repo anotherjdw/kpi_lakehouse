@@ -8,7 +8,7 @@ from kpi_lakehouse.jobs.fx_rates import (
     fx_rates_transformations as job,
 )
 from kpi_lakehouse.runtime.job_settings import job_run, phase
-from kpi_lakehouse.utils.python import resolve_processing_dates
+from kpi_lakehouse.utils.python import check_max_days, resolve_processing_dates
 
 
 def run() -> None:
@@ -22,6 +22,7 @@ def run() -> None:
             end_date=args.FX_RATES_END_DATE,
         ),
     }
+    check_max_days(processing_dates, args.MAX_DAYS)
     with job_run("fx_rates", args, processing_dates) as record:
         with phase(record, "read"):
             sources = job.read(args, processing_dates)
