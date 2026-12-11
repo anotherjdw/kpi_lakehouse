@@ -6,7 +6,9 @@
 #   quality and terraform, then plan (a read-only plan against prod, posted as a comment),
 #   then dev-run (Environment dev, one pull request at a time): apply the Terraform to dev,
 #   upload the code, run every job once on its reviewed input rows, and post the results as
-#   one comment, kept up to date. main's ruleset merges a pull request only when quality and
+#   one comment, kept up to date. When every file the pull request changes is one nothing in
+#   dev uses (docs, Markdown, job specs, contracts), dev-run skips all of that, passes and
+#   says so in the comment. main's ruleset merges a pull request only when quality and
 #   dev-run passed on its latest commit and the branch is up to date with main.
 # On the push to main (the merge):
 #   tree-check (main holds exactly the files whose dev-run passed), then prod (Environment
@@ -187,7 +189,9 @@ jobs:
   # all passed. One job, so that the concurrency group holds dev for one pull request from
   # its apply to the end of its runs, and so that a failure anywhere fails this check: it runs
   # even when an earlier job failed, and its first step then fails it (a skipped job would
-  # report success).
+  # report success). For the same reason the job always starts, and skips its own steps when
+  # the pull request changes only files nothing in dev uses: a required check whose workflow
+  # GitHub skips (paths-ignore) stays pending and blocks the merge.
   dev-run:
     name: dev-run
     needs: [quality, terraform, plan]
@@ -215,8 +219,39 @@ jobs:
 
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its first parent, main, so the next step can compare them.
+          fetch-depth: 2
+
+      # The dev run is skipped when every file the pull request changes, against main, is on
+      # this list: nothing dev deploys or the dev run reads uses them. Job specs and contracts
+      # are generation-time input, left out of the zip; prod still deploys every merge, since
+      # the extract's Lambda zip carries the raw contracts. Any other file runs it in full.
+      - name: List the files the pull request changes
+        id: changes
+        run: |
+          # A pull request's run is on its merge commit, whose first parent is main.
+          # --no-renames lists a renamed file under its old name and its new one.
+          git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD \
+            > "$RUNNER_TEMP/changed-files.txt"
+          run=false
+          while IFS= read -r file; do
+            if [[ "$file" == docs/* || "$file" == *.md || "$file" == revisions/* ]] \
+              || [[ "$file" =~ ^src/kpi_lakehouse/jobs/[^/]+/[^/]+\.yaml$ ]] \
+              || [[ "$file" =~ ^src/kpi_lakehouse/contracts/[^/]+\.yaml$ ]]; then
+              continue
+            fi
+            echo "Dev run needed: $file is used in dev."
+            run=true
+            break
+          done < "$RUNNER_TEMP/changed-files.txt"
+          if [[ "$run" == false ]]; then
+            echo "No dev run: every changed file is one nothing in dev uses."
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
       - name: Terraform setup (dev's deploy role)
+        if: ${{ steps.changes.outputs.run == 'true' }}
         uses: ./.github/actions/tf-setup
         with:
           aws-role: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
@@ -226,10 +261,12 @@ jobs:
       # dev has no extract (ingestion_enabled = false), so no Lambda zip is needed, and
       # dev.tfvars subscribes no alert address.
       - name: Terraform apply to dev
+        if: ${{ steps.changes.outputs.run == 'true' }}
         working-directory: infra/terraform
         run: terraform apply -auto-approve -var-file=dev.tfvars
 
       - name: Read dev's scripts bucket and Glue job names
+        if: ${{ steps.changes.outputs.run == 'true' }}
         id: tf_output
         working-directory: infra/terraform
         run: |
@@ -237,12 +274,14 @@ jobs:
           echo "glue_jobs=$(terraform output -json glue_job_names | jq -c .)" >> "$GITHUB_OUTPUT"
 
       - name: Configure AWS credentials (dev's scripts role)
+        if: ${{ steps.changes.outputs.run == 'true' }}
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ secrets.AWS_SCRIPTS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Build and upload the shared package zip and job scripts
+        if: ${{ steps.changes.outputs.run == 'true' }}
         env:
           SCRIPTS_BUCKET: ${{ steps.tf_output.outputs.scripts_bucket }}
         run: |
@@ -262,23 +301,27 @@ jobs:
           done
 
       - name: Set up Python
+        if: ${{ steps.changes.outputs.run == 'true' }}
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.11"
           cache: pip
 
       - name: Set up Java (the seed is written with PySpark)
+        if: ${{ steps.changes.outputs.run == 'true' }}
         uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Install dependencies
+        if: ${{ steps.changes.outputs.run == 'true' }}
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev,test]"
 
       - name: Run every job in dev on its reviewed input rows
+        if: ${{ steps.changes.outputs.run == 'true' }}
         env:
           SCRIPTS_BUCKET: ${{ steps.tf_output.outputs.scripts_bucket }}
           GLUE_JOBS: ${{ steps.tf_output.outputs.glue_jobs }}
@@ -296,14 +339,25 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           REPORT: ${{ runner.temp }}/dev-run-report.md
+          DEV_RUN: ${{ steps.changes.outputs.run }}
+          CHANGED_FILES: ${{ runner.temp }}/changed-files.txt
         with:
           script: |
             const fs = require('fs');
             const marker = '<!-- dev-run results -->';
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const results = fs.existsSync(process.env.REPORT)
-              ? fs.readFileSync(process.env.REPORT, 'utf8')
-              : `The dev run stopped before the Glue runs; the [run's log](${runUrl}) says why.`;
+            let results;
+            if (process.env.DEV_RUN === 'false') {
+              // A comment holds at most 65,536 characters, so a long list is cut short.
+              const files = fs.readFileSync(process.env.CHANGED_FILES, 'utf8').split('\n').filter(Boolean);
+              const shown = files.slice(0, 50).map((f) => `- \`${f}\``).join('\n');
+              const more = files.length > 50 ? `\n- … and ${files.length - 50} more` : '';
+              results = `No dev run: this pull request changes only files nothing in \`dev\` uses.\n\n${shown}${more}\n`;
+            } else if (fs.existsSync(process.env.REPORT)) {
+              results = fs.readFileSync(process.env.REPORT, 'utf8');
+            } else {
+              results = `The dev run stopped before the Glue runs; the [run's log](${runUrl}) says why.`;
+            }
             const body = `${marker}\n#### dev-run on ${context.payload.pull_request.head.sha.slice(0, 7)}\n\n${results}\n[The run](${runUrl})`;
             const where = { owner: context.repo.owner, repo: context.repo.repo };
             const comments = await github.paginate(github.rest.issues.listComments, {
