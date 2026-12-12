@@ -336,3 +336,6 @@ and roadmap items for further development:
 
 ## Contact
 For further questions and information, please email me (Joshua Hooker) at jdh686@outlook.com.
+
+## Testing
+This is a test to assess whether the dev-run would be skipped if only a markdown file is merged.
