@@ -150,7 +150,9 @@ resource "aws_ce_anomaly_monitor" "data_product" {
     Or             = null
 
     Tags = {
-      Key          = "DataProduct"
+      # Cost Explorer stores a user-defined cost allocation tag's key with the user: prefix,
+      # so a plain key differs from what AWS returns and forces a replacement on every plan.
+      Key          = "user:DataProduct"
       MatchOptions = ["EQUALS"]
       Values       = [var.data_product]
     }
