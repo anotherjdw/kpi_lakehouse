@@ -54,7 +54,12 @@ resource "aws_glue_job" "etl" {
       "--custom-logGroup-prefix"           = var.log_group_prefix
     },
     { for k, v in { "--ALERT_TOPIC_ARN" = var.alert_topic_arn } : k => v if v != null },
-    { for k, v in { "--enable-auto-scaling" = "true" } : k => v if each.value.glue.auto_scaling },
+    # The script doesn't receive Glue's own --enable-auto-scaling (prod's run records showed
+    # it), so --AUTO_SCALING tells the job that it runs with auto scaling, for its run record.
+    {
+      for k, v in { "--enable-auto-scaling" = "true", "--AUTO_SCALING" = "true" } :
+      k => v if each.value.glue.auto_scaling
+    },
     { for k, v in each.value.arguments : "--${k}" => v },
   )
 

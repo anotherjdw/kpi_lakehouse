@@ -1282,13 +1282,13 @@ data "aws_iam_policy_document" "boundary" {
     resources = [local.project_jobs]
   }
 
-  # Glue writes each run's logs to the /aws-glue/ log groups, shared by every Glue job in the
-  # account, and its metrics to the Glue namespace.
+  # Glue writes each run's logs to this environment's own log groups, /aws-glue/<product>-<env>/
+  # output and error (modules/finops in the main stack).
   statement {
     sid       = "GlueLogs"
     effect    = "Allow"
     actions   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
-    resources = ["arn:aws:logs:*:${local.account_id}:log-group:/aws-glue/*"]
+    resources = [local.glue_log_groups]
   }
 
   statement {
