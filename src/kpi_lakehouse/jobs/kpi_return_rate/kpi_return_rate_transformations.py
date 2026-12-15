@@ -95,67 +95,32 @@ def filter_completed_orders(join_category_data_to_fact_order_line_result: DataFr
     return join_category_data_to_fact_order_line_result.filter(F.col("order_status") != "cancelled")
 
 
-def create_month_column(filter_completed_orders_result: DataFrame) -> DataFrame:
-    """Creates a month column representing the first date of the calendar month.
+def aggregate_daily_returns(filter_completed_orders_result: DataFrame) -> DataFrame:
+    """Aggregate sales and return metrics by date and category.
+
+    Groups the input DataFrame by date (the order_date) and category_id_level_1,
+    computing total units sold, units returned, and net refunds in EUR.
 
     Args:
-        filter_completed_orders_result: DataFrame containing order data with an order_date column.
+        filter_completed_orders_result: DataFrame containing order line data
+            with order_date, quantity, returned_quantity, and refund_net_eur columns.
 
     Returns:
-        DataFrame with all original columns plus a month column set to the first day
-        of the calendar month derived from order_date.
-    """
-    return filter_completed_orders_result.withColumn(
-        "month", F.trunc(F.col("order_date"), "MM").cast("date")
-    )
-
-
-def filter_complete_months(create_month_column_result: DataFrame) -> DataFrame:
-    """Filter rows to only include months fully covered by the data's date range.
-
-    Computes the earliest order_date across the entire DataFrame and retains
-    only rows whose month value is greater than or equal to that minimum date,
-    effectively excluding any month that the lookback period only partially covers.
-
-    Args:
-        create_month_column_result: DataFrame containing order data with a
-            pre-computed `month` column (first day of each order's month) and
-            an `order_date` column used to determine the earliest date present.
-
-    Returns:
-        DataFrame with the same schema as the input, filtered to rows where
-        `month` is greater than or equal to the minimum `order_date` found
-        in the full dataset.
-    """
-    min_order_date = create_month_column_result.agg(
-        F.min("order_date").alias("min_order_date")
-    ).collect()[0]["min_order_date"]
-    return create_month_column_result.filter(F.col("month") >= F.lit(min_order_date))
-
-
-def aggregate_monthly_returns(filter_complete_months_result: DataFrame) -> DataFrame:
-    """Aggregate sales and return metrics by month and category.
-
-    Groups the input DataFrame by month and category_id_level_1, computing
-    total units sold, units returned, and net refunds in EUR.
-
-    Args:
-        filter_complete_months_result: DataFrame containing order line data
-            with quantity, returned_quantity, and refund_net_eur columns.
-
-    Returns:
-        DataFrame with one row per (month, category_id_level_1) combination,
+        DataFrame with one row per (date, category_id_level_1) combination,
         containing aggregated units_sold, units_returned, and net_refunds_eur.
     """
     return (
-        filter_complete_months_result.groupBy("month", "category_id_level_1")
+        filter_completed_orders_result.withColumn("date", F.col("order_date"))
+        .groupBy("date", "category_id_level_1")
         .agg(
-            F.sum("quantity").cast("int").alias("units_sold"),
-            F.sum("returned_quantity").cast("int").alias("units_returned"),
-            F.sum("refund_net_eur").cast("decimal(12,2)").alias("net_refunds_eur"),
+            F.coalesce(F.sum("quantity"), F.lit(0)).cast("int").alias("units_sold"),
+            F.coalesce(F.sum("returned_quantity"), F.lit(0)).cast("int").alias("units_returned"),
+            F.coalesce(F.sum("refund_net_eur"), F.lit(0))
+            .cast("decimal(12,2)")
+            .alias("net_refunds_eur"),
         )
         .select(
-            F.col("month"),
+            F.col("date"),
             F.col("category_id_level_1"),
             F.col("units_sold"),
             F.col("units_returned"),
@@ -164,11 +129,11 @@ def aggregate_monthly_returns(filter_complete_months_result: DataFrame) -> DataF
     )
 
 
-def create_return_rate_column(aggregate_monthly_returns_result: DataFrame) -> DataFrame:
+def create_return_rate_column(aggregate_daily_returns_result: DataFrame) -> DataFrame:
     """Create a return_rate column as units_returned divided by units_sold.
 
     Args:
-        aggregate_monthly_returns_result: DataFrame containing monthly return
+        aggregate_daily_returns_result: DataFrame containing daily return
             aggregates with units_sold and units_returned columns.
 
     Returns:
@@ -176,7 +141,7 @@ def create_return_rate_column(aggregate_monthly_returns_result: DataFrame) -> Da
         decimal(5,4), computed as units_returned / units_sold, or null when
         units_sold is 0.
     """
-    return aggregate_monthly_returns_result.withColumn(
+    return aggregate_daily_returns_result.withColumn(
         "return_rate",
         F.when(
             F.col("units_sold") != 0,
@@ -188,26 +153,46 @@ def create_return_rate_column(aggregate_monthly_returns_result: DataFrame) -> Da
 def create_is_final_column(
     create_return_rate_column_result: DataFrame, filter_completed_orders_result: DataFrame
 ) -> DataFrame:
-    """Creates an is_final boolean column based on whether max order date is more than 45 days
-    after end of month.
+    """Creates monthly rows with an is_final boolean column based on whether max order date is
+    more than 45 days after end of month.
 
     Args:
-        create_return_rate_column_result: DataFrame containing monthly return rate metrics
-        per category. filter_completed_orders_result: DataFrame containing completed
-        orders used to derive max order date.
+        create_return_rate_column_result: DataFrame containing daily return metrics
+            per category. Rows are grouped by the first day of their month and category.
+        filter_completed_orders_result: DataFrame containing completed
+            orders used to derive max order date.
 
     Returns:
-        DataFrame with the original return rate columns plus an is_final boolean column indicating
-        whether the max order date is more than 45 days after the last day of the month.
+        DataFrame with month, category, summed units and refunds, the recomputed return rate
+        and an is_final boolean column indicating whether the max order date is more than 45
+        days after the last day of the month.
     """
     max_order_date_df = filter_completed_orders_result.agg(
         F.max("order_date").alias("max_order_date")
     )
-    joined = create_return_rate_column_result.crossJoin(max_order_date_df)
+    monthly = (
+        create_return_rate_column_result.withColumn("month", F.trunc(F.col("date"), "month"))
+        .groupBy("month", "category_id_level_1")
+        .agg(
+            F.sum("units_sold").cast("int").alias("units_sold"),
+            F.sum("units_returned").cast("int").alias("units_returned"),
+            F.sum("net_refunds_eur").cast("decimal(12,2)").alias("net_refunds_eur"),
+        )
+    )
+    joined = monthly.crossJoin(max_order_date_df)
     last_day_of_month = F.last_day(F.col("month"))
-    result = joined.withColumn(
-        "is_final", F.datediff(F.col("max_order_date"), last_day_of_month) > 45
-    ).drop("max_order_date")
+    result = joined.select(
+        F.col("month"),
+        F.col("category_id_level_1"),
+        F.col("units_sold"),
+        F.col("units_returned"),
+        F.col("net_refunds_eur"),
+        F.when(
+            F.col("units_sold") != 0,
+            (F.col("units_returned") / F.col("units_sold")).cast("decimal(5,4)"),
+        ).alias("return_rate"),
+        (F.datediff(F.col("max_order_date"), last_day_of_month) > 45).alias("is_final"),
+    )
     return result
 
 
@@ -280,10 +265,8 @@ def transform(fact_order_line: DataFrame, dim_product: DataFrame) -> DataFrame:
     filter_completed_orders_result = filter_completed_orders(
         join_category_data_to_fact_order_line_result,
     )
-    create_month_column_result = create_month_column(filter_completed_orders_result)
-    filter_complete_months_result = filter_complete_months(create_month_column_result)
-    aggregate_monthly_returns_result = aggregate_monthly_returns(filter_complete_months_result)
-    create_return_rate_column_result = create_return_rate_column(aggregate_monthly_returns_result)
+    aggregate_daily_returns_result = aggregate_daily_returns(filter_completed_orders_result)
+    create_return_rate_column_result = create_return_rate_column(aggregate_daily_returns_result)
     create_is_final_column_result = create_is_final_column(
         create_return_rate_column_result,
         filter_completed_orders_result,

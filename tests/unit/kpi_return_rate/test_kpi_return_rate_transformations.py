@@ -95,69 +95,9 @@ FILTER_COMPLETED_ORDERS_SCHEMA = StructType(
     ]
 )
 
-CREATE_MONTH_COLUMN_SCHEMA = StructType(
+AGGREGATE_DAILY_RETURNS_SCHEMA = StructType(
     [
-        StructField("product_version_id", StringType(), nullable=True),
-        StructField("category_id_level_1", StringType(), nullable=True),
-        StructField("order_date", DateType(), nullable=True),
-        StructField("order_id", StringType(), nullable=True),
-        StructField("line_number", IntegerType(), nullable=True),
-        StructField("customer_id", StringType(), nullable=True),
-        StructField("session_id", StringType(), nullable=True),
-        StructField("order_ts", TimestampType(), nullable=True),
-        StructField("order_status", StringType(), nullable=True),
-        StructField("product_id", StringType(), nullable=True),
-        StructField("quantity", IntegerType(), nullable=True),
-        StructField("unit_price", DecimalType(12, 2), nullable=True),
-        StructField("discount_amount", DecimalType(12, 2), nullable=True),
-        StructField("tax_rate", DecimalType(5, 4), nullable=True),
-        StructField("gross_amount_eur", DecimalType(12, 2), nullable=True),
-        StructField("net_amount_eur", DecimalType(12, 2), nullable=True),
-        StructField("customer_version_id", StringType(), nullable=True),
-        StructField("cost_eur", DecimalType(12, 2), nullable=True),
-        StructField("gross_margin_eur", DecimalType(12, 2), nullable=True),
-        StructField("returned_quantity", IntegerType(), nullable=True),
-        StructField("refund_net_eur", DecimalType(12, 2), nullable=True),
-        StructField("net_revenue_after_returns_eur", DecimalType(12, 2), nullable=True),
-        StructField("mkt_channel", StringType(), nullable=True),
-        StructField("date_key", IntegerType(), nullable=True),
-        StructField("month", DateType(), nullable=True),
-    ]
-)
-
-FILTER_COMPLETE_MONTHS_SCHEMA = StructType(
-    [
-        StructField("product_version_id", StringType(), nullable=True),
-        StructField("category_id_level_1", StringType(), nullable=True),
-        StructField("order_date", DateType(), nullable=True),
-        StructField("order_id", StringType(), nullable=True),
-        StructField("line_number", IntegerType(), nullable=True),
-        StructField("customer_id", StringType(), nullable=True),
-        StructField("session_id", StringType(), nullable=True),
-        StructField("order_ts", TimestampType(), nullable=True),
-        StructField("order_status", StringType(), nullable=True),
-        StructField("product_id", StringType(), nullable=True),
-        StructField("quantity", IntegerType(), nullable=True),
-        StructField("unit_price", DecimalType(12, 2), nullable=True),
-        StructField("discount_amount", DecimalType(12, 2), nullable=True),
-        StructField("tax_rate", DecimalType(5, 4), nullable=True),
-        StructField("gross_amount_eur", DecimalType(12, 2), nullable=True),
-        StructField("net_amount_eur", DecimalType(12, 2), nullable=True),
-        StructField("customer_version_id", StringType(), nullable=True),
-        StructField("cost_eur", DecimalType(12, 2), nullable=True),
-        StructField("gross_margin_eur", DecimalType(12, 2), nullable=True),
-        StructField("returned_quantity", IntegerType(), nullable=True),
-        StructField("refund_net_eur", DecimalType(12, 2), nullable=True),
-        StructField("net_revenue_after_returns_eur", DecimalType(12, 2), nullable=True),
-        StructField("mkt_channel", StringType(), nullable=True),
-        StructField("date_key", IntegerType(), nullable=True),
-        StructField("month", DateType(), nullable=True),
-    ]
-)
-
-AGGREGATE_MONTHLY_RETURNS_SCHEMA = StructType(
-    [
-        StructField("month", DateType(), nullable=True),
+        StructField("date", DateType(), nullable=True),
         StructField("category_id_level_1", StringType(), nullable=True),
         StructField("units_sold", IntegerType(), nullable=True),
         StructField("units_returned", IntegerType(), nullable=True),
@@ -167,7 +107,7 @@ AGGREGATE_MONTHLY_RETURNS_SCHEMA = StructType(
 
 CREATE_RETURN_RATE_COLUMN_SCHEMA = StructType(
     [
-        StructField("month", DateType(), nullable=True),
+        StructField("date", DateType(), nullable=True),
         StructField("category_id_level_1", StringType(), nullable=True),
         StructField("units_sold", IntegerType(), nullable=True),
         StructField("units_returned", IntegerType(), nullable=True),
@@ -236,48 +176,16 @@ def test_filter_completed_orders(spark: SparkSession) -> None:
     assert sorted(actual, key=row_key) == sorted(expected_rows, key=row_key)
 
 
-def test_create_month_column(spark: SparkSession) -> None:
-    """create_month_column returns exactly its reviewed expected rows."""
+def test_aggregate_daily_returns(spark: SparkSession) -> None:
+    """aggregate_daily_returns returns exactly its reviewed expected rows."""
     assert review.is_reviewed("kpi_return_rate"), review.state("kpi_return_rate")
-    df_actual = job.create_month_column(
+    df_actual = job.aggregate_daily_returns(
         rows_to_df(spark, expected.FILTER_COMPLETED_ORDERS_ROWS, FILTER_COMPLETED_ORDERS_SCHEMA),
     )
-    df_expected = rows_to_df(spark, expected.CREATE_MONTH_COLUMN_ROWS, CREATE_MONTH_COLUMN_SCHEMA)
-    columns = df_expected.columns
-    assert column_types(df_actual.schema) == column_types(df_expected.schema)
-    actual = df_actual.select(columns).collect()
-    expected_rows = df_expected.collect()
-    assert sorted(actual, key=row_key) == sorted(expected_rows, key=row_key)
-
-
-def test_filter_complete_months(spark: SparkSession) -> None:
-    """filter_complete_months returns exactly its reviewed expected rows."""
-    assert review.is_reviewed("kpi_return_rate"), review.state("kpi_return_rate")
-    df_actual = job.filter_complete_months(
-        rows_to_df(spark, expected.CREATE_MONTH_COLUMN_ROWS, CREATE_MONTH_COLUMN_SCHEMA),
-    )
     df_expected = rows_to_df(
         spark,
-        expected.FILTER_COMPLETE_MONTHS_ROWS,
-        FILTER_COMPLETE_MONTHS_SCHEMA,
-    )
-    columns = df_expected.columns
-    assert column_types(df_actual.schema) == column_types(df_expected.schema)
-    actual = df_actual.select(columns).collect()
-    expected_rows = df_expected.collect()
-    assert sorted(actual, key=row_key) == sorted(expected_rows, key=row_key)
-
-
-def test_aggregate_monthly_returns(spark: SparkSession) -> None:
-    """aggregate_monthly_returns returns exactly its reviewed expected rows."""
-    assert review.is_reviewed("kpi_return_rate"), review.state("kpi_return_rate")
-    df_actual = job.aggregate_monthly_returns(
-        rows_to_df(spark, expected.FILTER_COMPLETE_MONTHS_ROWS, FILTER_COMPLETE_MONTHS_SCHEMA),
-    )
-    df_expected = rows_to_df(
-        spark,
-        expected.AGGREGATE_MONTHLY_RETURNS_ROWS,
-        AGGREGATE_MONTHLY_RETURNS_SCHEMA,
+        expected.AGGREGATE_DAILY_RETURNS_ROWS,
+        AGGREGATE_DAILY_RETURNS_SCHEMA,
     )
     columns = df_expected.columns
     assert column_types(df_actual.schema) == column_types(df_expected.schema)
@@ -290,11 +198,7 @@ def test_create_return_rate_column(spark: SparkSession) -> None:
     """create_return_rate_column returns exactly its reviewed expected rows."""
     assert review.is_reviewed("kpi_return_rate"), review.state("kpi_return_rate")
     df_actual = job.create_return_rate_column(
-        rows_to_df(
-            spark,
-            expected.AGGREGATE_MONTHLY_RETURNS_ROWS,
-            AGGREGATE_MONTHLY_RETURNS_SCHEMA,
-        ),
+        rows_to_df(spark, expected.AGGREGATE_DAILY_RETURNS_ROWS, AGGREGATE_DAILY_RETURNS_SCHEMA),
     )
     df_expected = rows_to_df(
         spark,
