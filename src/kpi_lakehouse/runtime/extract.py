@@ -51,6 +51,11 @@ FIRST_START = datetime(1970, 1, 1, tzinfo=UTC)
 
 JDBC_DRIVER = "org.postgresql.Driver"
 
+# How long the driver waits to open a connection, in seconds. Aurora Serverless v2 pauses a
+# cluster with no connections and resumes it on the next one, which takes about 15 seconds; the
+# driver's own default, 10 seconds, gives up before the database answers.
+CONNECT_TIMEOUT_SECONDS = 60
+
 # The root certificate of the certificate authority the shop's cluster uses, `rds-ca-rsa2048-g1`
 # ("Amazon RDS eu-central-1 Root CA RSA2048 G1"), copied from the bundle the Lambda checks the
 # server with. The connection accepts only a server whose certificate leads back to it.
@@ -369,7 +374,7 @@ def tls_options() -> dict[str, str]:
 
 
 def connection_options(args: argparse.Namespace) -> dict[str, str]:
-    """Build the JDBC options of the run's connection: the database, the login and TLS.
+    """Build the JDBC options of the run's connection: the database, the login, TLS, the wait.
 
     Args:
         args: The extract's parsed arguments, whose `DB_*` values name the database and user.
@@ -382,6 +387,7 @@ def connection_options(args: argparse.Namespace) -> dict[str, str]:
         "driver": JDBC_DRIVER,
         "user": args.DB_USER,
         "password": login_token(args.DB_HOST, args.DB_PORT, args.DB_USER),
+        "connectTimeout": str(CONNECT_TIMEOUT_SECONDS),
         **tls_options(),
     }
 

@@ -253,7 +253,8 @@ def test_run_query_of_a_snapshot_reads_every_row(spark: SparkSession, test_dir: 
 def test_connection_options_log_in_with_a_token_over_checked_tls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The password is a token signed for the host, port and user; the server is checked."""
+    """The password is a token signed for the host, port and user; the server is checked; the
+    driver waits long enough for a paused cluster to resume."""
     signed: list[tuple[str, int, str]] = []
 
     def fake_token(host: str, port: int, user: str) -> str:
@@ -271,6 +272,7 @@ def test_connection_options_log_in_with_a_token_over_checked_tls(
         "driver": "org.postgresql.Driver",
         "user": "extract",
         "password": "token",
+        "connectTimeout": "60",
         "sslmode": "verify-full",
         "sslfactory": "org.postgresql.ssl.SingleCertValidatingFactory",
     }
