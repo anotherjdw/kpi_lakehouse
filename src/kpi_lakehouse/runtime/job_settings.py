@@ -7,8 +7,8 @@ Each job's `run()` parses its arguments and resolves its processing dates, then 
 `job_run()`, which emits exactly one record per run, whether it succeeded, failed, was
 stopped or timed out, and wraps each of read, transform and write in `phase()`. A run that
 doesn't succeed also publishes one alert to the project's SNS topic. Given the job's
-`--COST_PER_HOUR_USD`, the record also carries the run's estimated cost; the billed cost
-reaches the billing export a day or so later.
+`--COST_PER_HOUR_USD`, the record also carries the run's estimated cost, counted from when
+Glue started the run; the billed cost reaches the billing export a day or so later.
 
 Two deliberate omissions, decided rather than overlooked:
     * No `GlueContext` / `DynamicFrame`. Every read and write in this package
@@ -35,6 +35,7 @@ from urllib.parse import quote
 RUN_RECORD_PREFIX = "RUN_RECORD"
 ALERT_PUBLISH_FAILED_PREFIX = "ALERT_PUBLISH_FAILED"
 RUN_WATCH_FAILED_PREFIX = "RUN_WATCH_FAILED"
+RUN_START_READ_FAILED_PREFIX = "RUN_START_READ_FAILED"
 DATA_PRODUCT = "kpi_lakehouse"
 
 # The run record's fields printed first, so they always land in the first 1,024 characters,
@@ -153,12 +154,34 @@ class _RecordOnce:
             record.duration_seconds = round(time.monotonic() - self.started, 3)
             if self.cost_per_hour is not None:
                 record.estimated_cost_usd = estimated_cost(
-                    record.duration_seconds, self.cost_per_hour
+                    self.billed_seconds(record.duration_seconds), self.cost_per_hour
                 )
             emit_run_record(record)
             if self.topic_arn and status != "SUCCEEDED":
                 publish_alert(record, self.topic_arn)
             return True
+
+    def billed_seconds(self, duration_seconds: float) -> float:
+        """Count the seconds Glue bills the run for so far: since Glue started it.
+
+        Glue starts billing a run before the script opens its record, so the record's own
+        duration leaves out the run's start-up. The run's start is read from Glue once, here;
+        when it can't be read, or in a local run with no run id, the record's own duration
+        is used, and the estimate runs low.
+
+        Args:
+            duration_seconds: The record's own duration, from `job_run` opening it.
+
+        Returns:
+            The seconds since Glue started the run, never fewer than `duration_seconds`.
+        """
+        if not (self.record.glue_job_name and self.record.glue_run_id):
+            return duration_seconds
+        region = self.topic_arn.split(":")[3] if self.topic_arn else None
+        started = run_started_on(self.record.glue_job_name, self.record.glue_run_id, region)
+        if started is None:
+            return duration_seconds
+        return max((datetime.now(UTC) - started).total_seconds(), duration_seconds)
 
 
 @contextmanager
@@ -203,9 +226,11 @@ def job_run(
     runs and tests) nothing is published and no watcher starts. A failed publish is printed
     on its own line and never replaces the job's error.
 
-    With the `--COST_PER_HOUR_USD` argument the record gains `estimated_cost_usd`, and
-    `estimate_is_upper_bound` says whether the job runs with auto scaling, whose rate assumes
-    every worker it may use. Without it (local runs and tests) both stay null.
+    With the `--COST_PER_HOUR_USD` argument the record gains `estimated_cost_usd`, counted
+    from Glue's start of the run (`_RecordOnce.billed_seconds`), and
+    `estimate_is_upper_bound` says whether the job runs with auto scaling or on Flex, whose
+    rate assumes every worker for the whole run while Glue bills only the time its workers
+    ran. Without it (local runs and tests) both stay null.
 
     Args:
         job_name: The job's name, i.e. its module name under `jobs/`. This is not
@@ -289,6 +314,28 @@ def watch_run(
             return
 
 
+def run_started_on(glue_job_name: str, run_id: str, region: str | None) -> datetime | None:
+    """Read when Glue started a run, the moment from which Glue bills it.
+
+    A read that fails is printed, prefixed `RUN_START_READ_FAILED`, and never fails the run.
+
+    Args:
+        glue_job_name: The Glue job's name.
+        run_id: The Glue run's id.
+        region: The region the job runs in, or None for boto3's own lookup.
+
+    Returns:
+        The run's `StartedOn`, timezone-aware, or None when it can't be read.
+    """
+    try:
+        run = glue_client(region).get_job_run(JobName=glue_job_name, RunId=run_id)["JobRun"]
+        started: datetime = run["StartedOn"]
+    except Exception as exc:
+        print(f"{RUN_START_READ_FAILED_PREFIX} {type(exc).__name__}: {exc}", flush=True)
+        return None
+    return started
+
+
 def run_outcome(run: dict[str, Any], now: datetime) -> tuple[str, str] | None:
     """Decide from a run's Glue state whether it is being stopped or is about to time out.
 
@@ -363,36 +410,40 @@ def cost_rate(argv: list[str] | None = None) -> tuple[float | None, bool | None]
 
     Read here, with its own parser, like `--ALERT_TOPIC_ARN`, so no job's `parse_arguments`
     declares them: `--COST_PER_HOUR_USD`, which Terraform works out from the job's workers and
-    execution class, and Glue's own `--enable-auto-scaling`.
+    execution class, and `--AUTO_SCALING` and `--FLEX`, which the glue module passes to a job
+    with auto scaling or on Flex, since the script receives neither Glue's own
+    `--enable-auto-scaling` nor the job's execution class. Glue bills both kinds of run for
+    the time their workers ran, so a rate at every worker is an upper bound.
 
     Args:
         argv: The arguments to read; the process's own when None.
 
     Returns:
-        The cost per hour in USD and whether the job runs with auto scaling, or
+        The cost per hour in USD and whether the job runs with auto scaling or on Flex, or
         `(None, None)` when `--COST_PER_HOUR_USD` isn't given, as in local runs and tests.
     """
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--COST_PER_HOUR_USD", type=float)
-    parser.add_argument("--enable-auto-scaling", type=str)
+    parser.add_argument("--AUTO_SCALING", type=str)
+    parser.add_argument("--FLEX", type=str)
     args = parser.parse_known_args(argv)[0]
     if args.COST_PER_HOUR_USD is None:
         return None, None
     rate: float = args.COST_PER_HOUR_USD
-    return rate, args.enable_auto_scaling == "true"
+    return rate, args.AUTO_SCALING == "true" or args.FLEX == "true"
 
 
-def estimated_cost(duration_seconds: float, cost_per_hour: float) -> float:
+def estimated_cost(seconds: float, cost_per_hour: float) -> float:
     """Estimate what a run cost, as Glue bills it: per second, for at least a minute.
 
     Args:
-        duration_seconds: How long the run took, as the driver measured it.
+        seconds: How long Glue billed the run for, as `_RecordOnce.billed_seconds` counts it.
         cost_per_hour: The job's `--COST_PER_HOUR_USD`.
 
     Returns:
         The estimated cost in USD, rounded to 4 decimals.
     """
-    return round(max(duration_seconds, MIN_BILLED_SECONDS) / 3600 * cost_per_hour, 4)
+    return round(max(seconds, MIN_BILLED_SECONDS) / 3600 * cost_per_hour, 4)
 
 
 def publish_alert(record: RunRecord, topic_arn: str) -> None:
@@ -440,11 +491,12 @@ def sns_client(region: str) -> SnsClient:
     return cast(SnsClient, boto3.client("sns", region_name=region, config=_client_config()))
 
 
-def glue_client(region: str) -> GlueClient:
-    """Create the Glue client the watcher reads the run's state with.
+def glue_client(region: str | None) -> GlueClient:
+    """Create the Glue client the watcher and the estimate read the run with.
 
     Args:
-        region: The AWS region the job runs in.
+        region: The AWS region the job runs in, or None for boto3's own lookup, as in an
+            environment without the alert topic.
 
     Returns:
         A boto3 Glue client for that region.

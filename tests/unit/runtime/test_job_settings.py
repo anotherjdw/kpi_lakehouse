@@ -65,7 +65,7 @@ class FakeGlue:
         self.error: Exception | None = None
         self.calls: list[tuple[str, str]] = []
 
-    def client(self, region: str) -> "FakeGlue":
+    def client(self, region: str | None) -> "FakeGlue":
         return self
 
     def get_job_run(self, *, JobName: str, RunId: str) -> Any:
@@ -265,11 +265,14 @@ def test_alert_topic_arn_is_read_among_other_arguments() -> None:
 
 
 def test_cost_rate_is_read_among_other_arguments() -> None:
-    """The rate comes with whether auto scaling makes it an upper bound; none without it."""
+    """The rate comes with whether auto scaling or Flex makes it an upper bound; none without."""
     argv = ["--JOB_NAME", "x", "--COST_PER_HOUR_USD", "2.2", "--ALERT_TOPIC_ARN", TOPIC_ARN]
     assert cost_rate(argv) == (2.2, False)
-    assert cost_rate([*argv, "--enable-auto-scaling", "true"]) == (2.2, True)
-    assert cost_rate(["--JOB_NAME", "x", "--enable-auto-scaling", "true"]) == (None, None)
+    assert cost_rate([*argv, "--AUTO_SCALING", "true"]) == (2.2, True)
+    assert cost_rate([*argv, "--FLEX", "true"]) == (2.2, True)
+    assert cost_rate(["--JOB_NAME", "x", "--AUTO_SCALING", "true"]) == (None, None)
+    # Glue's own argument, which the script doesn't receive in Glue, sets nothing.
+    assert cost_rate([*argv, "--enable-auto-scaling", "true"]) == (2.2, False)
 
 
 def test_estimated_cost_bills_at_least_a_minute() -> None:
@@ -279,17 +282,58 @@ def test_estimated_cost_bills_at_least_a_minute() -> None:
 
 
 def test_record_carries_the_estimate_given_the_rate(
-    sns: FakeSns, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    sns: FakeSns,
+    glue: FakeGlue,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A run given its rate records its estimated cost, and auto scaling marks it an upper bound."""
-    argv = ["customers.py", "--COST_PER_HOUR_USD", "0.88", "--enable-auto-scaling", "true"]
+    """The estimate counts from when Glue started the run; auto scaling marks it an upper bound."""
+    glue.started = datetime.now(UTC) - timedelta(seconds=360)
+    argv = ["customers.py", "--COST_PER_HOUR_USD", "0.88", "--AUTO_SCALING", "true"]
     monkeypatch.setattr(sys, "argv", argv)
     with job_run("customers", ARGS, DATES):
         pass
 
     [emitted] = emitted_records(capsys.readouterr().out)
-    assert emitted["estimated_cost_usd"] == 0.0147
+    assert emitted["estimated_cost_usd"] == 0.088
     assert emitted["estimate_is_upper_bound"] is True
+    assert emitted["duration_seconds"] < 60  # the record's own duration is still its own
+    assert glue.calls == [(ARGS.JOB_NAME, ARGS.JOB_RUN_ID)]
+
+
+def test_estimate_falls_back_to_the_record_when_glue_cant_be_read(
+    sns: FakeSns,
+    glue: FakeGlue,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A failed read is printed, and the estimate counts the record's own duration instead."""
+    glue.error = RuntimeError("AccessDenied")
+    monkeypatch.setattr(sys, "argv", ["customers.py", "--COST_PER_HOUR_USD", "0.88"])
+    with job_run("customers", ARGS, DATES):
+        pass
+
+    out = capsys.readouterr().out
+    [emitted] = emitted_records(out)
+    assert emitted["estimated_cost_usd"] == 0.0147
+    assert "RUN_START_READ_FAILED RuntimeError: AccessDenied" in out
+
+
+def test_estimate_reads_nothing_without_a_run_id(
+    sns: FakeSns,
+    glue: FakeGlue,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A local run, with no run id, counts the record's own duration and reads nothing."""
+    monkeypatch.setattr(sys, "argv", ["customers.py", "--COST_PER_HOUR_USD", "0.88"])
+    local = Namespace(JOB_NAME=None, JOB_RUN_ID=None, environment=None)
+    with job_run("customers", local, DATES):
+        pass
+
+    [emitted] = emitted_records(capsys.readouterr().out)
+    assert emitted["estimated_cost_usd"] == 0.0147
+    assert glue.calls == []
 
 
 def test_record_has_no_estimate_without_the_rate(

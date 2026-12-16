@@ -54,7 +54,19 @@ resource "aws_glue_job" "etl" {
       "--custom-logGroup-prefix"           = var.log_group_prefix
     },
     { for k, v in { "--ALERT_TOPIC_ARN" = var.alert_topic_arn } : k => v if v != null },
-    { for k, v in { "--enable-auto-scaling" = "true" } : k => v if each.value.glue.auto_scaling },
+    # The script doesn't receive Glue's own --enable-auto-scaling (prod's run records showed
+    # it), so --AUTO_SCALING tells the job that it runs with auto scaling, for its run record.
+    {
+      for k, v in { "--enable-auto-scaling" = "true", "--AUTO_SCALING" = "true" } :
+      k => v if each.value.glue.auto_scaling
+    },
+    # Nor does the script see the job's execution class, so --FLEX tells a Flex job that it
+    # runs on Flex. Glue bills a Flex run, as an auto-scaled one, for the time its workers ran,
+    # so the run record marks the estimate of either as an upper bound.
+    {
+      for k, v in { "--FLEX" = "true" } :
+      k => v if each.value.glue.execution_class == "FLEX"
+    },
     { for k, v in each.value.arguments : "--${k}" => v },
   )
 
