@@ -265,10 +265,11 @@ def test_alert_topic_arn_is_read_among_other_arguments() -> None:
 
 
 def test_cost_rate_is_read_among_other_arguments() -> None:
-    """The rate comes with whether auto scaling makes it an upper bound; none without it."""
+    """The rate comes with whether auto scaling or Flex makes it an upper bound; none without."""
     argv = ["--JOB_NAME", "x", "--COST_PER_HOUR_USD", "2.2", "--ALERT_TOPIC_ARN", TOPIC_ARN]
     assert cost_rate(argv) == (2.2, False)
     assert cost_rate([*argv, "--AUTO_SCALING", "true"]) == (2.2, True)
+    assert cost_rate([*argv, "--FLEX", "true"]) == (2.2, True)
     assert cost_rate(["--JOB_NAME", "x", "--AUTO_SCALING", "true"]) == (None, None)
     # Glue's own argument, which the script doesn't receive in Glue, sets nothing.
     assert cost_rate([*argv, "--enable-auto-scaling", "true"]) == (2.2, False)

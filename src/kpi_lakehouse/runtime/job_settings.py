@@ -228,8 +228,9 @@ def job_run(
 
     With the `--COST_PER_HOUR_USD` argument the record gains `estimated_cost_usd`, counted
     from Glue's start of the run (`_RecordOnce.billed_seconds`), and
-    `estimate_is_upper_bound` says whether the job runs with auto scaling, whose rate assumes
-    every worker it may use. Without it (local runs and tests) both stay null.
+    `estimate_is_upper_bound` says whether the job runs with auto scaling or on Flex, whose
+    rate assumes every worker for the whole run while Glue bills only the time its workers
+    ran. Without it (local runs and tests) both stay null.
 
     Args:
         job_name: The job's name, i.e. its module name under `jobs/`. This is not
@@ -409,24 +410,27 @@ def cost_rate(argv: list[str] | None = None) -> tuple[float | None, bool | None]
 
     Read here, with its own parser, like `--ALERT_TOPIC_ARN`, so no job's `parse_arguments`
     declares them: `--COST_PER_HOUR_USD`, which Terraform works out from the job's workers and
-    execution class, and `--AUTO_SCALING`, which the glue module passes to a job with auto
-    scaling, since the script doesn't receive Glue's own `--enable-auto-scaling`.
+    execution class, and `--AUTO_SCALING` and `--FLEX`, which the glue module passes to a job
+    with auto scaling or on Flex, since the script receives neither Glue's own
+    `--enable-auto-scaling` nor the job's execution class. Glue bills both kinds of run for
+    the time their workers ran, so a rate at every worker is an upper bound.
 
     Args:
         argv: The arguments to read; the process's own when None.
 
     Returns:
-        The cost per hour in USD and whether the job runs with auto scaling, or
+        The cost per hour in USD and whether the job runs with auto scaling or on Flex, or
         `(None, None)` when `--COST_PER_HOUR_USD` isn't given, as in local runs and tests.
     """
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--COST_PER_HOUR_USD", type=float)
     parser.add_argument("--AUTO_SCALING", type=str)
+    parser.add_argument("--FLEX", type=str)
     args = parser.parse_known_args(argv)[0]
     if args.COST_PER_HOUR_USD is None:
         return None, None
     rate: float = args.COST_PER_HOUR_USD
-    return rate, args.AUTO_SCALING == "true"
+    return rate, args.AUTO_SCALING == "true" or args.FLEX == "true"
 
 
 def estimated_cost(seconds: float, cost_per_hour: float) -> float:
