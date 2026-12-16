@@ -1588,9 +1588,13 @@ resource "aws_iam_role_policy" "deploy" {
   policy = data.aws_iam_policy_document.deploy_permissions.json
 }
 
+# Sessions of up to six hours, GitHub's limit for a job: the manual extract workflow
+# (.github/workflows/extract.yml) asks for that long, to read an extract run's state until it
+# ends. CI's other steps ask for nothing and get the default hour.
 resource "aws_iam_role" "scripts" {
-  name               = "${local.name_prefix}-cicd-scripts"
-  assume_role_policy = data.aws_iam_policy_document.scripts_trust.json
+  name                 = "${local.name_prefix}-cicd-scripts"
+  assume_role_policy   = data.aws_iam_policy_document.scripts_trust.json
+  max_session_duration = 21600
 }
 
 resource "aws_iam_role_policy" "scripts" {
@@ -1622,9 +1626,11 @@ data "github_user" "prod_reviewer" {
   username = var.prod_reviewer
 }
 
-# prod waits for the reviewer and admits only main; dev admits only pull-request runs, which
-# GitHub checks as refs/pull/<number>/merge, so a workflow pushed on a branch without a pull
-# request can't use dev's roles.
+# prod waits for the reviewer and admits only main. dev admits pull-request runs, which GitHub
+# checks as refs/pull/<number>/merge, and runs on main: the manual extract workflow
+# (.github/workflows/extract.yml) runs on a branch, never on a pull request's ref, and every file
+# on main came through a pull request. A workflow pushed on any other branch can't use dev's
+# roles.
 resource "github_repository_environment" "this" {
   repository          = local.github_repository
   environment         = var.environment
@@ -1647,6 +1653,15 @@ resource "github_repository_environment_deployment_policy" "this" {
   repository     = local.github_repository
   environment    = github_repository_environment.this.environment
   branch_pattern = local.is_prod ? "main" : "refs/pull/*/merge"
+}
+
+# dev's second pattern: main, for the manual extract workflow.
+resource "github_repository_environment_deployment_policy" "dev_main" {
+  count = local.is_prod ? 0 : 1
+
+  repository     = local.github_repository
+  environment    = github_repository_environment.this.environment
+  branch_pattern = "main"
 }
 
 resource "github_actions_environment_secret" "deploy_role_arn" {
