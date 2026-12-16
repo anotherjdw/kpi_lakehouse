@@ -463,27 +463,44 @@ def write_pyspark_dataframe(
     output_file_path: str,
     file_format: str = "parquet",
     partition_key: str | None = None,
+    mode: str = "overwrite",
+    schema: StructType | None = None,
 ) -> None:
-    """Write a job's output, replacing only the partitions the DataFrame holds.
+    """Write rows to a dataset: a job's output, replacing partitions, or an extract's, adding files.
 
-    Always overwrites. A partitioned write uses dynamic partition overwrite, so
-    re-running a job for one date replaces that date's folder and leaves every other
-    date untouched; an unpartitioned write replaces the whole dataset.
+    With `mode="overwrite"`, as every job's write() calls it, a partitioned write uses dynamic
+    partition overwrite, so re-running a job for one date replaces that date's folder and
+    leaves every other date untouched; an unpartitioned write replaces the whole dataset. With
+    `mode="append"`, as the extracts call it, the rows are added as new files, which Spark
+    names itself, so no file already there is replaced.
+
+    A `jsonl` dataset is written the way `create_pyspark_dataframe` reads one: in the date and
+    timestamp formats of `schema` (see `_json_options`), with null values written out. In every
+    format, a partitioned write leaves the partition column only in the folder name.
 
     Args:
-        output_dataframe: The validated output rows.
+        output_dataframe: The checked rows.
         output_file_path: The dataset's root folder, e.g. s3://bucket/orders_clean/.
-        file_format: The format to write, e.g. parquet.
+        file_format: The format to write: parquet or jsonl.
         partition_key: The column to partition by; None for an unpartitioned dataset.
-    """
-    if partition_key is None:
-        output_dataframe.write.mode("overwrite").format(file_format).save(output_file_path)
+        mode: "overwrite" to replace the partitions written, or "append" to add files.
+        schema: The contract's schema, whose metadata sets the date and timestamp formats;
+            needed for jsonl.
 
+    Raises:
+        ValueError: If a jsonl write has no `schema`, or if the schema's date or timestamp
+            columns set more than one format (see `_json_options`).
+    """
+    writer = output_dataframe.write.mode(mode)
+    if file_format == "jsonl":
+        if schema is None:
+            raise ValueError("A jsonl write needs the contract's schema for its formats.")
+        formats = {key: value for key, value in _json_options(schema).items() if key != "mode"}
+        writer = writer.format("json").options(ignoreNullFields="false", **formats)
     else:
-        (
-            output_dataframe.write.mode("overwrite")
-            .option("partitionOverwriteMode", "dynamic")
-            .format(file_format)
-            .partitionBy(partition_key)
-            .save(output_file_path)
-        )
+        writer = writer.format(file_format)
+    if partition_key is not None:
+        if mode == "overwrite":
+            writer = writer.option("partitionOverwriteMode", "dynamic")
+        writer = writer.partitionBy(partition_key)
+    writer.save(output_file_path)

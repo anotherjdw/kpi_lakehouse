@@ -1,3 +1,17 @@
+# Source contract products_raw: the table `products` of the server `shop`, read by its extract.
+# Describe the table's columns exactly as the database holds them. Generation-time input;
+# never deployed.
+#
+# startAfter: if readMode is incremental and this table's rows are already in the raw layer,
+# loaded by an earlier ingestion, set startAfter to the time up to which that ingestion read
+# them, in UTC. Without it, the extract's first run imports every row of the table again, and
+# every date folder ends up holding the same rows twice. A new table with nothing in the raw
+# layer leaves it out: its first run then loads the whole table.
+#
+# latency (under slaProperties): the landing alarm counts the files this extract writes. On an
+# incremental table it goes off when the table has had no new or changed rows for that many
+# hours, even when every run succeeded. Set a number only for a table that changes at least
+# that often; otherwise null.
 apiVersion: v3.2.0
 kind: DataContract
 id: products_raw                   # the contract's name: its file name without _data_contract.yaml
@@ -9,6 +23,10 @@ customProperties:
     value: raw                     # raw | preprocessed | processed
   - property: fileFormat
     value: jsonl
+  - property: server
+    value: shop
+  - property: readMode
+    value: snapshot                # incremental | snapshot | full
 slaProperties:
   # Alert when no new file has landed in this source's folder for this many hours.
   # Set it to the longest normal gap between files plus 2 hours, or null for no alarm.
