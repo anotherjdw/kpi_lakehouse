@@ -152,7 +152,10 @@ resource "aws_glue_connection" "extract" {
 # 2 G.1X workers on Flex, and one run at a time, so two runs never move one watermark. The
 # arguments are the ones runtime/extract.py's parse_arguments reads, beside what every ETL job
 # gets from the glue module but the Data Catalog, which an extract doesn't read, and the alert
-# topic, which it may not reach from the database's network.
+# topic, which it may not reach from the database's network. --COST_PER_HOUR_USD and --FLEX give
+# the run record its cost estimate, as for an ETL job on Flex: 2 workers x 1 DPU x 0.29 USD per
+# Flex DPU-hour in eu-central-1, an upper bound, since Glue bills Flex for the time its workers
+# ran.
 resource "aws_glue_job" "extract" {
   for_each = local.extracts
 
@@ -191,6 +194,8 @@ resource "aws_glue_job" "extract" {
     "--DB_PORT"                          = tostring(data.aws_rds_cluster.source[local.servers[each.value.server].cluster].port)
     "--DB_NAME"                          = local.servers[each.value.server].database
     "--DB_USER"                          = local.servers[each.value.server].user
+    "--COST_PER_HOUR_USD"                = "0.58"
+    "--FLEX"                             = "true"
   }
 
   tags = merge(local.common_tags, {
