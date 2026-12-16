@@ -1,0 +1,123 @@
+# extract.yml -- one data source's extract started by hand, in dev or prod: an ordinary run, or a
+# re-import of a range of dates.
+#
+# Without dates the extract runs as its schedule starts it. With a first and a last date it
+# re-imports them: it reads every row whose partitionColumn falls on a date from the first to
+# the last, replaces the files of each date folder it has rows for, leaves a date without rows
+# as it is, and leaves the watermark alone (src/kpi_lakehouse/runtime/extract.py). Only an
+# incremental data source can be re-imported; the extract refuses the others when its run starts.
+#
+# check (no Environment, no AWS) refuses inputs that can't start a run and shows the Glue job
+# and its arguments; then extract (Environment dev or prod; prod waits for a reviewer's
+# approval) starts the run with scripts/extract_run.py, waits for it and fails when it fails.
+# The run uses the code the environment holds: in dev, what the last pull request's dev-run
+# uploaded; in prod, what the last merge's prod job uploaded. Cancelling this workflow doesn't
+# stop the run in Glue.
+#
+# GitHub offers this workflow once it is on main. A manual run is on a branch, never on a pull
+# request's ref, so dev's Environment admits runs on main for it (infra/terraform/bootstrap).
+name: Extract
+
+run-name: >-
+  extract ${{ inputs.data_source }} in ${{ inputs.environment }}${{ inputs.start_date &&
+  format(', re-import {0} to {1}', inputs.start_date, inputs.end_date) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "dev or prod"
+        required: true
+        type: choice
+        options: [dev, prod]
+      data_source:
+        description: "The data source's contract, e.g. orders_raw"
+        required: true
+        type: string
+      start_date:
+        description: "First day to re-import, YYYY-MM-DD; empty for an ordinary run"
+        required: false
+        type: string
+      end_date:
+        description: "Last day to re-import, YYYY-MM-DD; empty for an ordinary run"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  # The region every role assumption uses (a repository variable, as in ci.yml).
+  AWS_REGION: ${{ vars.AWS_REGION }}
+
+jobs:
+  # Before prod's reviewer is asked: refuses inputs that can't start a run, and shows the Glue
+  # job and the arguments the run gets, in the log and the job summary.
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+
+      # The inputs reach the script through env, never written into the command: a value typed
+      # into the form would otherwise run as shell. boto3 only because the script imports it.
+      - name: Check the inputs and show the run
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          DATA_SOURCE: ${{ inputs.data_source }}
+          START_DATE: ${{ inputs.start_date }}
+          END_DATE: ${{ inputs.end_date }}
+        run: |
+          pip install "boto3>=1.34"
+          python -m scripts.extract_run --dry-run --environment "$ENVIRONMENT" \
+            --data-source "$DATA_SOURCE" --start-date "$START_DATE" --end-date "$END_DATE"
+
+  # Starts the run with the environment's scripts role, which may start and read the extracts'
+  # runs, and waits for it to end. Glue's own timeout (timeout_minutes in source_servers.yaml)
+  # ends a run that takes too long, manual or scheduled; 360 minutes is GitHub's limit for a
+  # job, and the role's credentials are asked for as long, so its state can be read until then.
+  extract:
+    name: extract
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    environment: ${{ inputs.environment }}
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+
+      # Six hours, as long as the job may run: the default hour can end before the run does,
+      # after a wait for Flex capacity or with a timeout_minutes above 60. The scripts role
+      # allows sessions that long (infra/terraform/bootstrap).
+      - name: Configure AWS credentials (the environment's scripts role)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_SCRIPTS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 21600
+
+      - name: Start the extract and wait for its run
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          DATA_SOURCE: ${{ inputs.data_source }}
+          START_DATE: ${{ inputs.start_date }}
+          END_DATE: ${{ inputs.end_date }}
+        run: |
+          pip install "boto3>=1.34"
+          python -m scripts.extract_run --environment "$ENVIRONMENT" \
+            --data-source "$DATA_SOURCE" --start-date "$START_DATE" --end-date "$END_DATE"

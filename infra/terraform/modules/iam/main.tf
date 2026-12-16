@@ -130,6 +130,81 @@ resource "aws_iam_role_policy" "glue_alerts" {
 }
 
 #-------------------------
+# Extract jobs
+#-------------------------
+
+# The role every extract runs as (modules/extract), one per environment, where a server has an
+# entry for it. It logs in to the database as its servers' users, reads, writes and deletes the
+# extracted datasets' folders and the watermark files in the raw bucket, reads the scripts bucket
+# and writes under its temp/. AWSGlueServiceRole lets Glue place its workers in the database's
+# network. The boundary caps all of it.
+locals {
+  extract_role = length(var.extract_database_logins) > 0
+}
+
+resource "aws_iam_role" "glue_extract" {
+  count = local.extract_role ? 1 : 0
+
+  name                 = "${var.name_prefix}-extract"
+  assume_role_policy   = data.aws_iam_policy_document.glue_assume.json
+  permissions_boundary = local.permissions_boundary
+  tags                 = local.common_tags
+}
+
+resource "aws_iam_role_policy_attachment" "glue_extract_service" {
+  count = local.extract_role ? 1 : 0
+
+  role       = aws_iam_role.glue_extract[0].name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole"
+}
+
+data "aws_iam_policy_document" "glue_extract" {
+  count = local.extract_role ? 1 : 0
+
+  statement {
+    sid       = "DatabaseLogin"
+    effect    = "Allow"
+    actions   = ["rds-db:connect"]
+    resources = var.extract_database_logins
+  }
+
+  dynamic "statement" {
+    for_each = length(var.extract_object_arns) > 0 ? [1] : []
+    content {
+      sid       = "ExtractedData"
+      effect    = "Allow"
+      actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+      resources = var.extract_object_arns
+    }
+  }
+
+  statement {
+    sid     = "ScriptsReadOnly"
+    effect  = "Allow"
+    actions = ["s3:GetObject", "s3:ListBucket"]
+    resources = [
+      var.scripts_bucket_arn,
+      "${var.scripts_bucket_arn}/*",
+    ]
+  }
+
+  statement {
+    sid       = "ScriptsTempWrite"
+    effect    = "Allow"
+    actions   = ["s3:PutObject", "s3:DeleteObject"]
+    resources = ["${var.scripts_bucket_arn}/temp/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "glue_extract" {
+  count = local.extract_role ? 1 : 0
+
+  name   = "glue-extract"
+  role   = aws_iam_role.glue_extract[0].id
+  policy = data.aws_iam_policy_document.glue_extract[0].json
+}
+
+#-------------------------
 # Extraction IAM role
 #--------------------------
 

@@ -72,6 +72,24 @@ locals {
   extract_function = "arn:aws:lambda:*:${local.account_id}:function:shop-sim-extract"
   extract_schedule = "arn:aws:scheduler:*:${local.account_id}:schedule/default/shop-sim-extract-daily"
 
+  # The Glue extracts' connections (modules/extract in the main stack), one per database cluster,
+  # named <prefix>-extract-<cluster>: NETWORK connections, which hold no password.
+  extract_connections = "arn:aws:glue:*:${local.account_id}:connection/${local.name_prefix}-extract-*"
+  extract_jobs        = "arn:aws:glue:*:${local.account_id}:job/${local.name_prefix}-extract-*"
+
+  # The database users this environment's extracts log in as: every `user` under this environment
+  # in source_servers.yaml, read when an admin applies this root. The boundary lets a role log in
+  # as these users only, so a branch that names another user gets no login until an admin applies
+  # this root again. An environment with no user has no extracts, and its boundary allows them
+  # nothing.
+  source_servers = yamldecode(file("${path.module}/../../../src/kpi_lakehouse/source_servers.yaml")).servers
+  extract_db_users = sort(distinct(flatten([
+    for name, server in local.source_servers : [
+      for environment, entry in server.environments : entry.user if environment == var.environment
+    ]
+  ])))
+  has_extracts = length(local.extract_db_users) > 0
+
   # The CI roles themselves, which this root manages. The deploy role's IAM permissions cover
   # every role named with the prefix, so without a deny it could rewrite its own policy.
   cicd_roles = "arn:aws:iam::${local.account_id}:role/${local.name_prefix}-cicd-*"
@@ -277,7 +295,8 @@ data "aws_iam_policy_document" "plan_permissions" {
   # pull requests, dev's by any job bound to the dev Environment. So it reads no object but
   # the state and the extract's code zip (the one object the main stack manages), no
   # Lambda function's code or environment variables but the extract's, and no Glue
-  # connection, whose settings can hold a password.
+  # connection, whose settings can hold a password, but the Glue extracts' NETWORK
+  # connections, which hold none.
   statement {
     sid     = "NoDataReads"
     effect  = "Deny"
@@ -295,10 +314,20 @@ data "aws_iam_policy_document" "plan_permissions" {
     not_resources = [local.extract_function, "${local.extract_function}:*"]
   }
 
+  # Reading one connection needs both the catalog and the connection, so the catalog is left
+  # out of this deny too: the connection is what it denies. Listing them all, which would read
+  # every connection's settings, stays denied.
   statement {
-    sid       = "NoGlueConnections"
+    sid           = "NoGlueConnections"
+    effect        = "Deny"
+    actions       = ["glue:GetConnection"]
+    not_resources = [local.project_catalog, local.extract_connections]
+  }
+
+  statement {
+    sid       = "NoGlueConnectionLists"
     effect    = "Deny"
-    actions   = ["glue:GetConnection", "glue:GetConnections"]
+    actions   = ["glue:GetConnections"]
     resources = ["*"]
   }
 
@@ -320,17 +349,28 @@ data "aws_iam_policy_document" "plan_permissions" {
     }
   }
 
-  # The shop extract: VPC, subnet and security-group lookups, and refreshing
-  # the extract Lambda and its schedule. Read-only.
+  # The shop extract Lambda: refreshing the function and its schedule. Read-only.
   statement {
     sid    = "ReadShopExtract"
     effect = "Allow"
     actions = [
-      "ec2:Describe*",
       "lambda:Get*",
       "lambda:List*",
       "scheduler:Get*",
       "scheduler:List*",
+    ]
+    resources = ["*"]
+  }
+
+  # The lookups of the extracts' network: the database cluster, its subnet group, the VPC's
+  # subnets, route tables and S3 prefix list, and the extracts' security groups. Read-only.
+  statement {
+    sid    = "ReadExtractLookups"
+    effect = "Allow"
+    actions = [
+      "ec2:Describe*",
+      "rds:DescribeDBClusters",
+      "rds:DescribeDBSubnetGroups",
     ]
     resources = ["*"]
   }
@@ -580,12 +620,98 @@ data "aws_iam_policy_document" "deploy_permissions" {
     }
   }
 
-  # The VPC lookups, and Lambda checking the function's subnets and security group.
+  # The VPC lookups, and Lambda checking the function's subnets and security group; the Glue
+  # extracts' lookups of their database cluster and its subnet group (modules/extract).
   statement {
     sid       = "DescribeNetworkForExtract"
     effect    = "Allow"
-    actions   = ["ec2:Describe*"]
+    actions   = ["ec2:Describe*", "rds:DescribeDBClusters", "rds:DescribeDBSubnetGroups"]
     resources = ["*"]
+  }
+
+  # The Glue extracts' connections (modules/extract), named <prefix>-extract-<cluster>. A
+  # connection's actions need permission on the catalog too.
+  statement {
+    sid    = "ManageExtractConnections"
+    effect = "Allow"
+    actions = [
+      "glue:CreateConnection",
+      "glue:UpdateConnection",
+      "glue:DeleteConnection",
+      "glue:GetConnection",
+      "glue:TagResource",
+      "glue:UntagResource",
+      "glue:GetTags",
+    ]
+    resources = [local.project_catalog, local.extract_connections]
+  }
+
+  # The Glue extracts' security groups (modules/extract), one per database cluster. A group's ARN
+  # holds no name, so they are told apart by their tags: the deploy role creates a group only with
+  # this data product's and this environment's tags, set in the create call itself, and changes
+  # or deletes a group only while it carries both. No other group can be reached, such as the
+  # database's own, which holds the database's inbound rules.
+  statement {
+    sid       = "CreateExtractSecurityGroupsInVpc"
+    effect    = "Allow"
+    actions   = ["ec2:CreateSecurityGroup"]
+    resources = ["arn:aws:ec2:*:${local.account_id}:vpc/*"]
+  }
+
+  statement {
+    sid       = "CreateExtractSecurityGroups"
+    effect    = "Allow"
+    actions   = ["ec2:CreateSecurityGroup"]
+    resources = ["arn:aws:ec2:*:${local.account_id}:security-group/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/DataProduct"
+      values   = [var.data_product]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:RequestTag/Environment"
+      values   = [var.environment]
+    }
+  }
+
+  # Tags only in the create call: a tag added to an existing group could make any group look like
+  # one of this environment's.
+  statement {
+    sid       = "TagExtractSecurityGroupsOnCreate"
+    effect    = "Allow"
+    actions   = ["ec2:CreateTags"]
+    resources = ["arn:aws:ec2:*:${local.account_id}:security-group/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:CreateAction"
+      values   = ["CreateSecurityGroup"]
+    }
+  }
+
+  statement {
+    sid    = "ManageExtractSecurityGroups"
+    effect = "Allow"
+    actions = [
+      "ec2:AuthorizeSecurityGroupIngress",
+      "ec2:AuthorizeSecurityGroupEgress",
+      "ec2:RevokeSecurityGroupIngress",
+      "ec2:RevokeSecurityGroupEgress",
+      "ec2:DeleteSecurityGroup",
+      "ec2:CreateTags",
+      "ec2:DeleteTags",
+    ]
+    resources = ["arn:aws:ec2:*:${local.account_id}:security-group/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/DataProduct"
+      values   = [var.data_product]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/Environment"
+      values   = [var.environment]
+    }
   }
   statement {
     sid    = "ManageAlertTopic"
@@ -850,6 +976,18 @@ data "aws_iam_policy_document" "scripts_permissions" {
       effect    = "Allow"
       actions   = ["glue:StartJobRun", "glue:GetJobRun", "glue:GetJobRuns", "glue:BatchStopJobRun"]
       resources = [local.project_jobs]
+    }
+  }
+
+  # The manual extract workflow (.github/workflows/extract.yml) starts an extract's run and
+  # waits for it. In prod, only the extracts' jobs; dev's run above covers dev's.
+  dynamic "statement" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      sid       = "RunProdExtracts"
+      effect    = "Allow"
+      actions   = ["glue:StartJobRun", "glue:GetJobRun", "glue:GetJobRuns"]
+      resources = [local.extract_jobs]
     }
   }
 }
@@ -1311,8 +1449,74 @@ data "aws_iam_policy_document" "boundary" {
     resources = [local.project_topics]
   }
 
-  # prod's extract: its database login, its log group, its network interfaces in the VPC
-  # (AWSLambdaVPCAccessExecutionRole), and its schedule invoking it. dev has no extract.
+  # The Glue extracts (modules/extract in the main stack), only in an environment that
+  # source_servers.yaml names a database user for (local.extract_db_users). First, the login to
+  # the database as those users and no other, on any cluster in the account.
+  dynamic "statement" {
+    for_each = local.has_extracts ? [1] : []
+    content {
+      sid       = "ExtractDatabaseLogin"
+      effect    = "Allow"
+      actions   = ["rds-db:connect"]
+      resources = [for user in local.extract_db_users : "arn:aws:rds-db:*:${local.account_id}:dbuser:*/${user}"]
+    }
+  }
+
+  # Glue places an extract's workers in the database's network with the job's role: it creates
+  # and deletes their network interfaces in the connection's subnet, checks the subnet's route to
+  # S3, and tags what it creates. These are the network actions of AWSGlueServiceRole, which the
+  # extract role carries.
+  dynamic "statement" {
+    for_each = local.has_extracts ? [1] : []
+    content {
+      sid    = "ExtractNetworkInterfaces"
+      effect = "Allow"
+      actions = [
+        "ec2:CreateNetworkInterface",
+        "ec2:DeleteNetworkInterface",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeVpcAttribute",
+        "ec2:DescribeVpcEndpoints",
+        "ec2:DescribeRouteTables",
+      ]
+      resources = ["*"]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.has_extracts ? [1] : []
+    content {
+      sid     = "ExtractNetworkInterfaceTags"
+      effect  = "Allow"
+      actions = ["ec2:CreateTags", "ec2:DeleteTags"]
+      resources = [
+        "arn:aws:ec2:*:${local.account_id}:network-interface/*",
+        "arn:aws:ec2:*:${local.account_id}:security-group/*",
+        "arn:aws:ec2:*:${local.account_id}:instance/*",
+      ]
+      condition {
+        test     = "ForAllValues:StringEquals"
+        variable = "aws:TagKeys"
+        values   = ["aws-glue-service-resource"]
+      }
+    }
+  }
+
+  # Glue reads a job's connection with the job's role when a run starts: the extracts' only.
+  dynamic "statement" {
+    for_each = local.has_extracts ? [1] : []
+    content {
+      sid       = "ExtractConnections"
+      effect    = "Allow"
+      actions   = ["glue:GetConnection"]
+      resources = [local.project_catalog, local.extract_connections]
+    }
+  }
+
+  # prod's extract Lambda: its database login, its log group, its network interfaces in the VPC
+  # (AWSLambdaVPCAccessExecutionRole), and its schedule invoking it. dev has no Lambda.
   dynamic "statement" {
     for_each = local.is_prod ? [1] : []
     content {
@@ -1384,9 +1588,13 @@ resource "aws_iam_role_policy" "deploy" {
   policy = data.aws_iam_policy_document.deploy_permissions.json
 }
 
+# Sessions of up to six hours, GitHub's limit for a job: the manual extract workflow
+# (.github/workflows/extract.yml) asks for that long, to read an extract run's state until it
+# ends. CI's other steps ask for nothing and get the default hour.
 resource "aws_iam_role" "scripts" {
-  name               = "${local.name_prefix}-cicd-scripts"
-  assume_role_policy = data.aws_iam_policy_document.scripts_trust.json
+  name                 = "${local.name_prefix}-cicd-scripts"
+  assume_role_policy   = data.aws_iam_policy_document.scripts_trust.json
+  max_session_duration = 21600
 }
 
 resource "aws_iam_role_policy" "scripts" {
@@ -1418,9 +1626,11 @@ data "github_user" "prod_reviewer" {
   username = var.prod_reviewer
 }
 
-# prod waits for the reviewer and admits only main; dev admits only pull-request runs, which
-# GitHub checks as refs/pull/<number>/merge, so a workflow pushed on a branch without a pull
-# request can't use dev's roles.
+# prod waits for the reviewer and admits only main. dev admits pull-request runs, which GitHub
+# checks as refs/pull/<number>/merge, and runs on main: the manual extract workflow
+# (.github/workflows/extract.yml) runs on a branch, never on a pull request's ref, and every file
+# on main came through a pull request. A workflow pushed on any other branch can't use dev's
+# roles.
 resource "github_repository_environment" "this" {
   repository          = local.github_repository
   environment         = var.environment
@@ -1443,6 +1653,15 @@ resource "github_repository_environment_deployment_policy" "this" {
   repository     = local.github_repository
   environment    = github_repository_environment.this.environment
   branch_pattern = local.is_prod ? "main" : "refs/pull/*/merge"
+}
+
+# dev's second pattern: main, for the manual extract workflow.
+resource "github_repository_environment_deployment_policy" "dev_main" {
+  count = local.is_prod ? 0 : 1
+
+  repository     = local.github_repository
+  environment    = github_repository_environment.this.environment
+  branch_pattern = "main"
 }
 
 resource "github_actions_environment_secret" "deploy_role_arn" {

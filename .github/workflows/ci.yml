@@ -7,9 +7,9 @@
 #   then dev-run (Environment dev, one pull request at a time): apply the Terraform to dev,
 #   upload the code, run every job once on its reviewed input rows, and post the results as
 #   one comment, kept up to date. When every file the pull request changes is one nothing in
-#   dev uses (docs, Markdown, job specs, contracts), dev-run skips all of that, passes and
-#   says so in the comment. main's ruleset merges a pull request only when quality and
-#   dev-run passed on its latest commit and the branch is up to date with main.
+#   dev uses (docs, Markdown, job specs, contracts, source_servers.yaml), dev-run skips all
+#   of that, passes and says so in the comment. main's ruleset merges a pull request only
+#   when quality and dev-run passed on its latest commit and the branch is up to date with main.
 # On the push to main (the merge):
 #   tree-check (main holds exactly the files whose dev-run passed), then prod (Environment
 #   prod, which waits for a reviewer's approval): plan, apply, upload the code, and activate
@@ -19,7 +19,7 @@
 # COST_ALERT_EMAIL:
 #   - Environments dev and prod, each with secrets AWS_DEPLOY_ROLE_ARN and AWS_SCRIPTS_ROLE_ARN
 #     holding that environment's roles; prod has a required reviewer and admits only main,
-#     dev admits only pull-request runs;
+#     dev admits pull-request runs and runs on main (the manual extract workflow, extract.yml);
 #   - repository secret AWS_PLAN_ROLE_ARN (prod's read-only plan role, for the pull request's
 #     plan) and repository variable AWS_REGION;
 #   - repository secrets ALERT_EMAIL and COST_ALERT_EMAIL, set by hand: the addresses
@@ -99,6 +99,7 @@ jobs:
           cd src && find kpi_lakehouse -type f \
             -not -path '*/__pycache__/*' \
             -not -path 'kpi_lakehouse/contracts/*' \
+            -not -path 'kpi_lakehouse/source_servers.yaml' \
             -not -path 'kpi_lakehouse/lambdas/*' \
             -not \( -path '*/jobs/*' -name '*.yaml' \) \
             | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@
@@ -224,9 +225,11 @@ jobs:
           fetch-depth: 2
 
       # The dev run is skipped when every file the pull request changes, against main, is on
-      # this list: nothing dev deploys or the dev run reads uses them. Job specs and contracts
-      # are generation-time input, left out of the zip; prod still deploys every merge, since
-      # the extract's Lambda zip carries the raw contracts. Any other file runs it in full.
+      # this list: nothing dev deploys or the dev run reads uses them. Job specs, contracts and
+      # source_servers.yaml are generation-time input, left out of the zip (the bootstrap reads
+      # source_servers.yaml too, but an admin applies it, not this job); prod still deploys
+      # every merge, since the extract's Lambda zip carries the raw contracts. Any other file
+      # runs it in full.
       - name: List the files the pull request changes
         id: changes
         run: |
@@ -237,6 +240,7 @@ jobs:
           run=false
           while IFS= read -r file; do
             if [[ "$file" == docs/* || "$file" == *.md || "$file" == revisions/* ]] \
+              || [[ "$file" == src/kpi_lakehouse/source_servers.yaml ]] \
               || [[ "$file" =~ ^src/kpi_lakehouse/jobs/[^/]+/[^/]+\.yaml$ ]] \
               || [[ "$file" =~ ^src/kpi_lakehouse/contracts/[^/]+\.yaml$ ]]; then
               continue
@@ -280,7 +284,7 @@ jobs:
           role-to-assume: ${{ secrets.AWS_SCRIPTS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Build and upload the shared package zip and job scripts
+      - name: Build and upload the shared package zip, the job scripts and the extract scripts
         if: ${{ steps.changes.outputs.run == 'true' }}
         env:
           SCRIPTS_BUCKET: ${{ steps.tf_output.outputs.scripts_bucket }}
@@ -290,6 +294,7 @@ jobs:
           (cd src && find kpi_lakehouse -type f \
             -not -path '*/__pycache__/*' \
             -not -path 'kpi_lakehouse/contracts/*' \
+            -not -path 'kpi_lakehouse/source_servers.yaml' \
             -not -path 'kpi_lakehouse/lambdas/*' \
             -not \( -path '*/jobs/*' -name '*.yaml' \) \
             | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@)
@@ -298,6 +303,13 @@ jobs:
             job_name=$(basename "$job_dir")
             aws s3 cp "${job_dir}${job_name}.py" \
               "s3://$SCRIPTS_BUCKET/scripts/${job_name}/${job_name}.py"
+          done
+          # Each extract's entry script, where its Glue job looks for it (modules/extract).
+          for script in src/kpi_lakehouse/extracts/*.py; do
+            contract=$(basename "$script" .py)
+            if [ "$contract" != "__init__" ]; then
+              aws s3 cp "$script" "s3://$SCRIPTS_BUCKET/scripts/extracts/${contract}.py"
+            fi
           done
 
       - name: Set up Python
@@ -472,7 +484,7 @@ jobs:
           role-to-assume: ${{ secrets.AWS_SCRIPTS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Build and upload the shared package zip and job scripts
+      - name: Build and upload the shared package zip, the job scripts and the extract scripts
         env:
           SCRIPTS_BUCKET: ${{ steps.tf_output.outputs.scripts_bucket }}
         run: |
@@ -481,6 +493,7 @@ jobs:
           (cd src && find kpi_lakehouse -type f \
             -not -path '*/__pycache__/*' \
             -not -path 'kpi_lakehouse/contracts/*' \
+            -not -path 'kpi_lakehouse/source_servers.yaml' \
             -not -path 'kpi_lakehouse/lambdas/*' \
             -not \( -path '*/jobs/*' -name '*.yaml' \) \
             | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@)
@@ -489,6 +502,13 @@ jobs:
             job_name=$(basename "$job_dir")
             aws s3 cp "${job_dir}${job_name}.py" \
               "s3://$SCRIPTS_BUCKET/scripts/${job_name}/${job_name}.py"
+          done
+          # Each extract's entry script, where its Glue job looks for it (modules/extract).
+          for script in src/kpi_lakehouse/extracts/*.py; do
+            contract=$(basename "$script" .py)
+            if [ "$contract" != "__init__" ]; then
+              aws s3 cp "$script" "s3://$SCRIPTS_BUCKET/scripts/extracts/${contract}.py"
+            fi
           done
 
       # Last, so a failure here can't stop the code from reaching prod. A tag key AWS hasn't

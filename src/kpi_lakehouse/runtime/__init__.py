@@ -1,1 +1,1 @@
-"""The run record every ETL job in this project emits (job_settings.py)."""
+"""Code every Glue job runs: the run record (job_settings.py) and the extract (extract.py)."""

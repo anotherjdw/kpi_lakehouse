@@ -1,0 +1,35 @@
+# Database servers this project reads tables from. The tool reads this file when it generates
+# code and Terraform. The bootstrap (infra/terraform/bootstrap) reads each environment's database
+# users from it when an admin applies it: roles may log in as those users only. It is never
+# deployed.
+servers:
+  shop:                            # the name a source contract's `server` entry uses
+    type: postgres                 # the only type so far
+    owner: data-engineering        # the team responsible; written as each extract's Owner tag
+
+    # When every extract of this server starts: a Glue cron expression, in UTC.
+    # All tables of one server start together, on this one schedule. A table that must start
+    # at another time needs a second server entry: give that entry its own name and schedule,
+    # copy this entry's `environments` values (same cluster, database and user), and name the
+    # new entry in the table's contract (`server: shop_hourly`).
+    schedule: cron(30 0 * * ? *)
+
+    # How long an extract of this server may run before Glue stops it: whole minutes from 2 to
+    # 10079, or null for 60. A table that needs longer than the server's other tables needs a
+    # second server entry, as for a schedule.
+    timeout_minutes: null
+
+    # Alert when an extract of this server has had no successful run for this many hours:
+    # the time between scheduled runs plus 2 hours, or null for no alarm. In an environment
+    # with alerts, a failed run alerts within minutes, whatever this is set to.
+    missed_success_hours: 26
+
+    environments:                  # an environment without an entry gets no extracts
+      dev:
+        cluster: shop-sim          # the Aurora cluster's identifier, in this account and region;
+                                   # Terraform looks up its address, port, subnets and VPC. The
+                                   # VPC needs an S3 gateway endpoint on the route table of the
+                                   # cluster's subnets: the extracts write their files through it
+        database: shop
+        user: extract              # a database user that may only read, logging in with IAM;
+                                   # a new user needs the bootstrap applied again

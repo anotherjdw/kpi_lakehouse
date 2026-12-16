@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -15,6 +16,11 @@ from pyspark.sql import SparkSession
 # Python workers use this interpreter, not whatever `python` is first on PATH.
 os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
 os.environ["PYSPARK_PYTHON"] = sys.executable
+# Every test runs in UTC, as Glue does. PySpark turns a fixture's datetime, which holds no
+# offset, into a timestamp in this process's time zone, so the process runs in UTC; Spark
+# reads a timestamp without an offset in the session's, which the session below sets.
+os.environ["TZ"] = "UTC"
+time.tzset()
 
 
 @pytest.fixture(scope="session")
@@ -22,13 +28,17 @@ def spark(fixture_root: Path) -> SparkSession:
     """A local SparkSession shared by every test.
 
     Its catalog is Spark's in-memory one, standing in for the Glue Data Catalog, and its
-    warehouse folder is under fixture_root.
+    warehouse folder is under fixture_root. Its time zone is UTC, as Glue's is. It holds the
+    Postgres JDBC driver the extracts read with, the version Glue 5.0 has built in: Spark
+    downloads it from Maven Central the first time and keeps it in ~/.ivy2.
     """
     return (
         SparkSession.builder.master("local[*]")
         .appName("kpi_lakehouse-tests")
         .config("spark.pyspark.python", sys.executable)
         .config("spark.sql.warehouse.dir", str(fixture_root / "spark-warehouse"))
+        .config("spark.sql.session.timeZone", "UTC")
+        .config("spark.jars.packages", "org.postgresql:postgresql:42.7.3")
         .getOrCreate()
     )
 

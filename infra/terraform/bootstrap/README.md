@@ -128,6 +128,13 @@ or the Glue Data Catalog databases and tables the `deploy` role manages), or whe
 permissions boundary must allow something new. Re-apply each environment as in step 4: `init`
 with its key, then `apply` with its `environment`. Routine deploys never touch this root.
 
+That includes a new database user in `src/kpi_lakehouse/source_servers.yaml`: a server's first
+entry for an environment, or a new `user` in one. Each apply reads that file from your checkout,
+and the environment's boundary lets a role log in to a database only as the users it names
+there, so an extract logging in as a user the last apply didn't see fails at its first run.
+Apply the environment from a checkout that holds the change before its extracts run; the plan
+shows the user being added to the boundary.
+
 ## Notes
 
 - **Every trust policy accepts both forms GitHub uses to name the repository.** Depending

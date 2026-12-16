@@ -45,6 +45,8 @@ module "iam" {
   db_cluster_resource_id  = var.db_cluster_resource_id
   alert_topic_arn         = module.alerting.topic_arn
   ingestion_enabled       = var.ingestion_enabled
+  extract_database_logins = module.extract.database_logins
+  extract_object_arns     = module.extract.object_arns
 }
 
 # The cost controls: the environment's Glue log groups with their retention, and in prod the
@@ -885,6 +887,56 @@ module "alerting" {
       marketing_spend = { layer = "raw", missed_landing_hours = 26 }
     } : k => v if var.alerts_enabled
   }
+}
+
+# ---------------------------------------------------------------------------
+# Extracts: each table of a database server, read into the raw layer by its own Glue job
+# ---------------------------------------------------------------------------
+
+# The servers come from src/kpi_lakehouse/source_servers.yaml (a server's timeout_minutes of null
+# written as 60) and the extracts from the source contracts that name a server. The tool will
+# write both maps; here they are written by hand. An environment gets extracts only for the
+# servers with an entry for it.
+module "extract" {
+  source = "./modules/extract"
+
+  name_prefix         = local.name_prefix
+  environment         = var.environment
+  role_arn            = module.iam.glue_extract_role_arn
+  bucket_names        = module.s3.bucket_names
+  scripts_bucket_name = module.s3.bucket_names["scripts"]
+  log_group_prefix    = module.finops.glue_log_group_prefix
+  schedules_enabled   = var.schedules_enabled
+  tags                = var.tags
+
+  # ---------------------------------------------------------------------------
+  # BEGIN extracts (managed by engineering-automation -- do not edit by hand)
+  # >>> AMEND:EXTRACTS
+  servers = {
+    shop = {
+      owner           = "data-engineering"
+      schedule        = "cron(30 0 * * ? *)"
+      timeout_minutes = 60
+      environments = {
+        dev = {
+          cluster  = "shop-sim"
+          database = "shop"
+          user     = "extract"
+        }
+      }
+    }
+  }
+  extracts = {
+    categories_raw  = { server = "shop", layer = "raw", dataset = "categories" }
+    customers_raw   = { server = "shop", layer = "raw", dataset = "customers" }
+    order_items_raw = { server = "shop", layer = "raw", dataset = "order_items" }
+    orders_raw      = { server = "shop", layer = "raw", dataset = "orders" }
+    products_raw    = { server = "shop", layer = "raw", dataset = "products" }
+    returns_raw     = { server = "shop", layer = "raw", dataset = "returns" }
+  }
+  # <<< AMEND:EXTRACTS
+  # END extracts
+  # ---------------------------------------------------------------------------
 }
 # --------------------------------------------------------------------------------------
 # Shop extract: Postgres -> raw layer, daily (network from the console-built shop setup)

@@ -57,6 +57,18 @@ variable "alert_topic_arn" {
   type        = string
 }
 
+variable "extract_database_logins" {
+  description = "The database users the extracts log in as, as rds-db:connect resources (module.extract.database_logins). The extract role exists only when there is one."
+  type        = list(string)
+  default     = []
+}
+
+variable "extract_object_arns" {
+  description = "The S3 objects the extracts read, write and delete (module.extract.object_arns)."
+  type        = list(string)
+  default     = []
+}
+
 variable "ingestion_enabled" {
   description = "Whether the shop extract's roles exist: its Lambda execution role and the role its schedule invokes it with. False in dev, which has no extract."
   type        = bool
