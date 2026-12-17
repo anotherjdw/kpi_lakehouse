@@ -273,6 +273,7 @@ def test_connection_options_log_in_with_a_token_over_checked_tls(
         "user": "extract",
         "password": "token",
         "connectTimeout": "60",
+        "sslResponseTimeout": "60000",
         "sslmode": "verify-full",
         "sslfactory": "org.postgresql.ssl.SingleCertValidatingFactory",
     }
