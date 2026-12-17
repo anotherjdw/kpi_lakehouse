@@ -52,8 +52,10 @@ FIRST_START = datetime(1970, 1, 1, tzinfo=UTC)
 JDBC_DRIVER = "org.postgresql.Driver"
 
 # How long the driver waits to open a connection, in seconds. Aurora Serverless v2 pauses a
-# cluster with no connections and resumes it on the next one, which takes about 15 seconds; the
-# driver's own default, 10 seconds, gives up before the database answers.
+# cluster with no connections and resumes it on the next one, which takes about 15 seconds, and
+# a resuming cluster answers the driver's first message, its request for TLS, only once it runs.
+# The driver waits for that answer `sslResponseTimeout` (5 seconds by default), and never longer
+# than `connectTimeout` (10 seconds by default), so both are raised.
 CONNECT_TIMEOUT_SECONDS = 60
 
 # The root certificate of the certificate authority the shop's cluster uses, `rds-ca-rsa2048-g1`
@@ -388,6 +390,7 @@ def connection_options(args: argparse.Namespace) -> dict[str, str]:
         "user": args.DB_USER,
         "password": login_token(args.DB_HOST, args.DB_PORT, args.DB_USER),
         "connectTimeout": str(CONNECT_TIMEOUT_SECONDS),
+        "sslResponseTimeout": str(CONNECT_TIMEOUT_SECONDS * 1000),
         **tls_options(),
     }
 
