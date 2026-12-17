@@ -36,22 +36,6 @@ variable "tags" {
   default     = {}
 }
 
-variable "raw_data_bucket" {
-  description = "Bucket holding the raw layer (<BUCKET> in the setup guide)"
-  type        = string
-}
-
-variable "db_cluster_resource_id" {
-  description = "Aurora cluster resource ID, starts with cluster-"
-  type        = string
-}
-
-variable "db_user" {
-  description = "Postgres user the extract logs in as with IAM auth"
-  type        = string
-  default     = "simulator"
-}
-
 variable "alert_topic_arn" {
   description = "ARN of the alert topic. Glue is granted sns:Publish on it"
   type        = string
@@ -67,9 +51,4 @@ variable "extract_object_arns" {
   description = "The S3 objects the extracts read, write and delete (module.extract.object_arns)."
   type        = list(string)
   default     = []
-}
-
-variable "ingestion_enabled" {
-  description = "Whether the shop extract's roles exist: its Lambda execution role and the role its schedule invokes it with. False in dev, which has no extract."
-  type        = bool
 }

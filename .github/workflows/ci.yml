@@ -100,7 +100,6 @@ jobs:
             -not -path '*/__pycache__/*' \
             -not -path 'kpi_lakehouse/contracts/*' \
             -not -path 'kpi_lakehouse/source_servers.yaml' \
-            -not -path 'kpi_lakehouse/lambdas/*' \
             -not \( -path '*/jobs/*' -name '*.yaml' \) \
             | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@
 
@@ -149,16 +148,6 @@ jobs:
           aws-role: ${{ secrets.AWS_PLAN_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           backend-key: kpi_lakehouse/prod/terraform.tfstate
-
-      - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.11"
-
-      # Terraform uploads this zip and deploys the Lambda functions from it, so it must exist
-      # before the plan.
-      - name: Build Lambda zip
-        run: ./scripts/build_lambda.sh
 
       - name: Terraform plan
         working-directory: infra/terraform
@@ -227,9 +216,8 @@ jobs:
       # The dev run is skipped when every file the pull request changes, against main, is on
       # this list: nothing dev deploys or the dev run reads uses them. Job specs, contracts and
       # source_servers.yaml are generation-time input, left out of the zip (the bootstrap reads
-      # source_servers.yaml too, but an admin applies it, not this job); prod still deploys
-      # every merge, since the extract's Lambda zip carries the raw contracts. Any other file
-      # runs it in full.
+      # source_servers.yaml too, but an admin applies it, not this job). prod still deploys
+      # every merge: its job has no such list. Any other file runs it in full.
       - name: List the files the pull request changes
         id: changes
         run: |
@@ -262,8 +250,7 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           backend-key: kpi_lakehouse/dev/terraform.tfstate
 
-      # dev has no extract (ingestion_enabled = false), so no Lambda zip is needed, and
-      # dev.tfvars subscribes no alert address.
+      # dev.tfvars subscribes no alert address, so this apply passes none.
       - name: Terraform apply to dev
         if: ${{ steps.changes.outputs.run == 'true' }}
         working-directory: infra/terraform
@@ -295,7 +282,6 @@ jobs:
             -not -path '*/__pycache__/*' \
             -not -path 'kpi_lakehouse/contracts/*' \
             -not -path 'kpi_lakehouse/source_servers.yaml' \
-            -not -path 'kpi_lakehouse/lambdas/*' \
             -not \( -path '*/jobs/*' -name '*.yaml' \) \
             | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@)
           aws s3 cp "lib/kpi_lakehouse.zip" "s3://$SCRIPTS_BUCKET/lib/kpi_lakehouse.zip"
@@ -459,9 +445,6 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Build Lambda zip
-        run: ./scripts/build_lambda.sh
-
       - name: Terraform plan
         working-directory: infra/terraform
         env:
@@ -494,7 +477,6 @@ jobs:
             -not -path '*/__pycache__/*' \
             -not -path 'kpi_lakehouse/contracts/*' \
             -not -path 'kpi_lakehouse/source_servers.yaml' \
-            -not -path 'kpi_lakehouse/lambdas/*' \
             -not \( -path '*/jobs/*' -name '*.yaml' \) \
             | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@)
           aws s3 cp "lib/kpi_lakehouse.zip" "s3://$SCRIPTS_BUCKET/lib/kpi_lakehouse.zip"

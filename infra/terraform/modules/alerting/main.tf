@@ -169,86 +169,46 @@ resource "aws_cloudwatch_metric_alarm" "missed_success" {
 }
 
 # ---------------------------------------------------------------------------------------
-# Ingestion the team owns (A5a), one set per function in var.ingestion_alarms. The function
-# runs in a VPC with no route to SNS, so it can't publish; its log group can be read instead.
+# Failed-run alarms, one per extract in var.failed_run_alarms (D25 of the ingestion spec).
+# An extract runs in the database's network, where it can't reach SNS, so it publishes no
+# alert of its own; a filter counts its FAILED run records instead. A run Glue stops at its
+# timeout, or one that fails before its run record opens, writes no FAILED record: only its
+# missed-success alarm catches it.
 # ---------------------------------------------------------------------------------------
 
-# A failure is a FAILED run record, Lambda's own line for a run cut off at its timeout
-# (which prints no record), or Lambda's [ERROR] line for any unhandled error, including one
-# raised before the handler runs. Any one of them counts.
-resource "aws_cloudwatch_log_metric_filter" "ingestion_failures" {
-  for_each = var.ingestion_alarms
+resource "aws_cloudwatch_log_metric_filter" "failed_runs" {
+  for_each = var.failed_run_alarms
 
-  name           = "${var.name_prefix}-${each.key}-failures"
-  log_group_name = "/aws/lambda/${each.key}"
+  name           = "${var.name_prefix}-${each.key}-failed-runs"
+  log_group_name = var.run_record_log_group
   pattern = trimspace(<<-PATTERN
-    ?"Task timed out" ?"[ERROR]" ?"\"status\": \"FAILED\""
+    "RUN_RECORD" "\"status\": \"FAILED\"" "\"glue_job_name\": \"${var.name_prefix}-${each.key}\""
   PATTERN
   )
 
   metric_transformation {
-    name      = "${each.key}-failures"
+    name      = "${each.key}-failed-runs"
     namespace = "${var.data_product}/${var.environment}"
     value     = "1"
   }
 }
 
-# Fires within a minute of the first failure. A minute with no failure has no data point,
+# Fires within a minute of the first failed run. A minute with no failure has no data point,
 # which isn't a failure.
-resource "aws_cloudwatch_metric_alarm" "ingestion_failed" {
-  for_each = var.ingestion_alarms
+resource "aws_cloudwatch_metric_alarm" "failed_run" {
+  for_each = var.failed_run_alarms
 
   alarm_name        = "${var.name_prefix}-${each.key}-failed"
-  alarm_description = "${each.key} failed or timed out: its run record or Lambda's own line is in /aws/lambda/${each.key}."
+  alarm_description = "${var.name_prefix}-${each.key} wrote a FAILED run record, in ${var.run_record_log_group}."
 
   namespace           = "${var.data_product}/${var.environment}"
-  metric_name         = aws_cloudwatch_log_metric_filter.ingestion_failures[each.key].metric_transformation[0].name
+  metric_name         = aws_cloudwatch_log_metric_filter.failed_runs[each.key].metric_transformation[0].name
   statistic           = "Sum"
   period              = 60
   evaluation_periods  = 1
   threshold           = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
-
-  alarm_actions = [aws_sns_topic.alerts.arn]
-  ok_actions    = [aws_sns_topic.alerts.arn]
-
-  tags = local.common_tags
-}
-
-# As the Glue jobs' missed-success alarms (A2), on the function's own log group.
-resource "aws_cloudwatch_log_metric_filter" "ingestion_succeeded_runs" {
-  for_each = var.ingestion_alarms
-
-  name           = "${var.name_prefix}-${each.key}-succeeded-runs"
-  log_group_name = "/aws/lambda/${each.key}"
-  pattern = trimspace(<<-PATTERN
-    "RUN_RECORD" "\"status\": \"SUCCEEDED\""
-  PATTERN
-  )
-
-  metric_transformation {
-    name      = "${each.key}-succeeded-runs"
-    namespace = "${var.data_product}/${var.environment}"
-    value     = "1"
-  }
-}
-
-resource "aws_cloudwatch_metric_alarm" "ingestion_missed_success" {
-  for_each = var.ingestion_alarms
-
-  alarm_name        = "${var.name_prefix}-${each.key}-missed-success"
-  alarm_description = "${each.key} has written no SUCCEEDED run record for ${each.value.missed_success_hours} hours."
-
-  namespace           = "${var.data_product}/${var.environment}"
-  metric_name         = aws_cloudwatch_log_metric_filter.ingestion_succeeded_runs[each.key].metric_transformation[0].name
-  statistic           = "Sum"
-  period              = 3600
-  evaluation_periods  = each.value.missed_success_hours
-  datapoints_to_alarm = each.value.missed_success_hours
-  threshold           = 1
-  comparison_operator = "LessThanThreshold"
-  treat_missing_data  = "breaching"
 
   alarm_actions = [aws_sns_topic.alerts.arn]
   ok_actions    = [aws_sns_topic.alerts.arn]

@@ -53,18 +53,6 @@ variable "tags" {
   }
 }
 
-variable "db_cluster_resource_id" {
-  description = "Resource ID of the shop's Aurora cluster (starts with cluster-), for the extract's rds-db:connect permission. Needed only when ingestion_enabled is true."
-  type        = string
-  default     = null
-}
-
-variable "db_host" {
-  description = "Writer endpoint of the shop's Aurora cluster, which the extract Lambda reads from. Needed only when ingestion_enabled is true."
-  type        = string
-  default     = null
-}
-
 # Not in env.tfvars, since this repository is public: CI passes it from the ALERT_EMAIL
 # secret as TF_VAR_alert_email, and a local plan needs TF_VAR_alert_email set.
 variable "alert_email" {
@@ -99,9 +87,4 @@ variable "alerts_enabled" {
 variable "data_expiry_days" {
   description = "Days after which every object in the project's buckets expires, seed/ in the scripts bucket included. Null keeps objects. 7 in dev, null in prod."
   type        = number
-}
-
-variable "ingestion_enabled" {
-  description = "Whether the shop extract exists: its Lambda function, schedule, IAM roles and ingestion alarm. False in dev, whose input rows come from the seed step instead."
-  type        = bool
 }

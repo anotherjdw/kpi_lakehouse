@@ -41,10 +41,7 @@ module "iam" {
   processed_bucket_arn    = module.s3.bucket_arns["processed"]
   scripts_bucket_arn      = module.s3.bucket_arns["scripts"]
   tags                    = var.tags
-  raw_data_bucket         = module.s3.bucket_names["raw"]
-  db_cluster_resource_id  = var.db_cluster_resource_id
   alert_topic_arn         = module.alerting.topic_arn
-  ingestion_enabled       = var.ingestion_enabled
   extract_database_logins = module.extract.database_logins
   extract_object_arns     = module.extract.object_arns
 }
@@ -866,21 +863,36 @@ module "alerting" {
 
   run_record_log_group = module.finops.run_record_log_group
 
-  # None while the Glue workflow runs weekly: a CloudWatch alarm can look back at most 7 days
-  # (168 hours), too short to catch a missed weekly run. Failed and stopped runs still alert:
-  # the Glue jobs publish their own failure and stop alerts to the topic.
-  missed_success_alarms = {}
-
-  # Ingestion (A5a and A5b): 26 hours (24 + 2) for the daily extract and for sources that
-  # still land once a day, whatever the Glue workflow's schedule.
-  bucket_names = module.s3.bucket_names
-  # Only with the extract and with alerts: without the extract, dev's alarm would watch
-  # prod's function's log group, /aws/lambda/shop-sim-extract.
-  ingestion_alarms = {
+  # None for the ETL jobs while the Glue workflow runs weekly: a CloudWatch alarm can look back
+  # at most 7 days (168 hours), too short to catch a missed weekly run. Failed and stopped runs
+  # still alert: the Glue jobs publish their own failure and stop alerts to the topic.
+  #
+  # The extracts (module "extract" below) can't publish their own alerts, so each gets a
+  # missed-success alarm after its server's missed_success_hours in source_servers.yaml, and a
+  # failed-run alarm. Keyed by the Glue job's name without the prefix. The tool will write both
+  # maps; here they are written by hand.
+  missed_success_alarms = {
     for k, v in {
-      "shop-sim-extract" = { missed_success_hours = 26 }
-    } : k => v if var.alerts_enabled && var.ingestion_enabled
+      "extract-categories_raw"  = { missed_success_hours = 26 }
+      "extract-customers_raw"   = { missed_success_hours = 26 }
+      "extract-order_items_raw" = { missed_success_hours = 26 }
+      "extract-orders_raw"      = { missed_success_hours = 26 }
+      "extract-products_raw"    = { missed_success_hours = 26 }
+      "extract-returns_raw"     = { missed_success_hours = 26 }
+    } : k => v if var.alerts_enabled
   }
+  failed_run_alarms = var.alerts_enabled ? toset([
+    "extract-categories_raw",
+    "extract-customers_raw",
+    "extract-order_items_raw",
+    "extract-orders_raw",
+    "extract-products_raw",
+    "extract-returns_raw",
+  ]) : toset([])
+
+  # Missed landings (A5b): 26 hours (24 + 2) for sources that still land once a day, whatever
+  # the Glue workflow's schedule.
+  bucket_names = module.s3.bucket_names
   landing_alarms = {
     for k, v in {
       session_events  = { layer = "raw", missed_landing_hours = 26 }
@@ -923,6 +935,11 @@ module "extract" {
           database = "shop"
           user     = "extract"
         }
+        prod = {
+          cluster  = "shop-sim"
+          database = "shop"
+          user     = "extract"
+        }
       }
     }
   }
@@ -937,44 +954,4 @@ module "extract" {
   # <<< AMEND:EXTRACTS
   # END extracts
   # ---------------------------------------------------------------------------
-}
-# --------------------------------------------------------------------------------------
-# Shop extract: Postgres -> raw layer, daily (network from the console-built shop setup)
-# --------------------------------------------------------------------------------------
-
-data "aws_vpc" "default" {
-  default = true
-}
-
-data "aws_subnets" "default" {
-  filter {
-    name   = "vpc-id"
-    values = [data.aws_vpc.default.id]
-  }
-}
-
-data "aws_security_group" "shop_sim_lambda" {
-  name   = "shop-sim-lambda"
-  vpc_id = data.aws_vpc.default.id
-}
-
-module "lambda" {
-  source = "./modules/lambda"
-  count  = var.ingestion_enabled ? 1 : 0
-
-  environment        = var.environment
-  role_arn           = module.iam.extract_role_arn
-  scheduler_role_arn = module.iam.extract_scheduler_role_arn
-  scripts_bucket     = module.s3.bucket_names["scripts"]
-  data_bucket        = module.s3.bucket_names["raw"]
-  db_host            = var.db_host
-  subnet_ids         = data.aws_subnets.default.ids
-  security_group_ids = [data.aws_security_group.shop_sim_lambda.id]
-  tags               = var.tags
-  package_path       = "${path.root}/../../build/lambdas.zip"
-}
-# The extract existed before the ingestion switch: prod's instance is kept, not replaced.
-moved {
-  from = module.lambda
-  to   = module.lambda[0]
 }

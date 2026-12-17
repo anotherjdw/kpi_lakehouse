@@ -19,7 +19,6 @@ tags = {
 schedules_enabled   = false
 alerts_enabled      = false
 data_expiry_days    = 7
-ingestion_enabled   = false
 cost_alerts_enabled = false
 
 # An expired object becomes a noncurrent version (the buckets are versioned), kept this many

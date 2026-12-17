@@ -3,7 +3,7 @@
 pytest-postgresql starts a throwaway Postgres server when the first test here needs it, and
 stops it and deletes its data when the session ends. The server binaries come from pgserver, a
 test dependency in pyproject.toml, so `pip install -e ".[test]"` is the only setup. The shop's
-tables come from tests/fixtures/lambdas/shop_schema.sql and are emptied before every test.
+tables come from tests/fixtures/extracts/shop_schema.sql and are emptied before every test.
 
 An extract reads them through the Postgres JDBC driver the test Spark session holds. The local
 server takes a password and offers no TLS, so `Extracts` gives the extract the password in place
@@ -11,8 +11,7 @@ of a login token and no TLS options, and has it write to a local folder.
 
 Without a working PostgreSQL (pgserver's, then pg_ctl on PATH, Homebrew or /usr/lib/postgresql)
 these tests are skipped locally, but fail in CI (where $CI is set), so they never silently stop
-running there. The server setup is the Lambda's integration tests', copied so that those tests
-can go with the Lambda.
+running there.
 """
 
 import glob
@@ -36,7 +35,7 @@ from pytest_postgresql.executors import PostgreSQLExecutor
 from kpi_lakehouse.runtime import extract
 from kpi_lakehouse.runtime.extract import Table
 
-SCHEMA = Path(__file__).parents[2] / "fixtures" / "lambdas" / "shop_schema.sql"
+SCHEMA = Path(__file__).parents[2] / "fixtures" / "extracts" / "shop_schema.sql"
 TABLES = ["categories", "products", "customers", "orders", "order_items", "returns"]
 DB_NAME = "shop_extract_test"
 DB_PASSWORD = "test"
