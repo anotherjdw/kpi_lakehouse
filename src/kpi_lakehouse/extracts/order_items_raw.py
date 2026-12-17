@@ -15,7 +15,7 @@ TABLE = Table(
     partitioned_column="order_date",
     changed_column="_ingested_at",
     partition_column="order_date",
-    start_after=None,
+    start_after="2026-12-17T00:28:13.318523Z",
 )
 
 if __name__ == "__main__":

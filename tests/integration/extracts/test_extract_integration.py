@@ -33,7 +33,9 @@ from tests.fixtures.orders.sources import SOURCES as ORDERS_SOURCES
 from tests.helpers import processing_dates, row_key, write_sources
 from tests.integration.extracts.conftest import Extracts, db_rows, insert
 
-ORDERS = orders_raw.TABLE
+# The incremental tables without their contracts' `startAfter`, which is production's cut-over
+# time: the tests' rows are older, and a test that needs a `startAfter` sets its own.
+ORDERS = dataclasses.replace(orders_raw.TABLE, start_after=None)
 CUSTOMERS = customers_raw.TABLE
 CATEGORIES = categories_raw.TABLE
 
@@ -284,9 +286,9 @@ def test_files_hold_decimals_timestamps_and_nulls_as_read_reads_them(
 
 # Per job: the extract of the raw table it reads, under the alias of the job's own name.
 READ_BACK = {
-    "orders": orders_raw.TABLE,
-    "order_items": order_items_raw.TABLE,
-    "returns": returns_raw.TABLE,
+    "orders": ORDERS,
+    "order_items": dataclasses.replace(order_items_raw.TABLE, start_after=None),
+    "returns": dataclasses.replace(returns_raw.TABLE, start_after=None),
     "customers": customers_raw.TABLE,
     "products": products_raw.TABLE,
     "categories": categories_raw.TABLE,

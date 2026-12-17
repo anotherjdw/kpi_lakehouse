@@ -32,6 +32,8 @@ customProperties:
     value: _ingested_at            # which rows a run reads: those changed since the last run
   - property: partitionColumn
     value: order_date              # which date folder a row goes into: this column's date
+  - property: startAfter
+    value: "2026-12-17T00:28:13.318523Z"   # the Lambda's last cut-off
 slaProperties:
   # Alert when no new file has landed in this source's folder for this many hours.
   # Set it to the longest normal gap between files plus 2 hours, or null for no alarm.
