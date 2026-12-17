@@ -14,13 +14,3 @@ output "glue_extract_role_arn" {
   description = "ARN of the role every extract runs as. Null in an environment without extracts."
   value       = one(aws_iam_role.glue_extract[*].arn)
 }
-
-output "extract_role_arn" {
-  description = "ARN of the IAM Role for the extract Lambda function. Null without ingestion."
-  value       = one(aws_iam_role.extract[*].arn)
-}
-
-output "extract_scheduler_role_arn" {
-  description = "ARN of the role EventBridge Scheduler assumes to invoke the extract Lambda. Null without ingestion."
-  value       = one(aws_iam_role.extract_scheduler[*].arn)
-}

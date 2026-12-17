@@ -59,8 +59,9 @@ JDBC_DRIVER = "org.postgresql.Driver"
 CONNECT_TIMEOUT_SECONDS = 60
 
 # The root certificate of the certificate authority the shop's cluster uses, `rds-ca-rsa2048-g1`
-# ("Amazon RDS eu-central-1 Root CA RSA2048 G1"), copied from the bundle the Lambda checks the
-# server with. The connection accepts only a server whose certificate leads back to it.
+# ("Amazon RDS eu-central-1 Root CA RSA2048 G1"), copied from AWS's bundle of RDS root
+# certificates (global-bundle.pem). The connection accepts only a server whose certificate leads
+# back to it.
 RDS_ROOT_CERTIFICATE = """\
 -----BEGIN CERTIFICATE-----
 MIIEBTCCAu2gAwIBAgIRAO8bekN7rUReuNPG8pSTKtEwDQYJKoZIhvcNAQELBQAw

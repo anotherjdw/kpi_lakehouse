@@ -1,4 +1,0 @@
-# Runtime dependencies bundled into every Lambda zip (boto3 is in the Lambda runtime).
-pg8000==1.31.6
-PyYAML==6.0.3
-python-dateutil==2.9.0.post0  # pg8000's; the runtime's botocore requires <3.0.0

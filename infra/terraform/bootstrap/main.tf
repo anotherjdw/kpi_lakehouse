@@ -64,14 +64,6 @@ locals {
   # Where the billing workgroup's queries write their results, in the same bucket.
   athena_results_prefix = "athena-results"
 
-  # The extract's own log group, created by Lambda, which its alarms' metric filters read.
-  extract_log_group = "arn:aws:logs:*:${local.account_id}:log-group:/aws/lambda/shop-sim-extract"
-
-  # The extract and its schedule exist only in prod (ingestion_enabled), and their names hold
-  # no environment, so only prod's roles may manage them.
-  extract_function = "arn:aws:lambda:*:${local.account_id}:function:shop-sim-extract"
-  extract_schedule = "arn:aws:scheduler:*:${local.account_id}:schedule/default/shop-sim-extract-daily"
-
   # The Glue extracts' connections (modules/extract in the main stack), one per database cluster,
   # named <prefix>-extract-<cluster>: NETWORK connections, which hold no password.
   extract_connections = "arn:aws:glue:*:${local.account_id}:connection/${local.name_prefix}-extract-*"
@@ -293,25 +285,13 @@ data "aws_iam_policy_document" "plan_permissions" {
 
   # Read-only means settings, never data. This role is assumed from any branch: prod's on
   # pull requests, dev's by any job bound to the dev Environment. So it reads no object but
-  # the state and the extract's code zip (the one object the main stack manages), no
-  # Lambda function's code or environment variables but the extract's, and no Glue
-  # connection, whose settings can hold a password, but the Glue extracts' NETWORK
-  # connections, which hold none.
+  # the state, and no Glue connection, whose settings can hold a password, but the Glue
+  # extracts' NETWORK connections, which hold none.
   statement {
-    sid     = "NoDataReads"
-    effect  = "Deny"
-    actions = ["s3:GetObject", "s3:GetObjectVersion"]
-    not_resources = [
-      local.state_objects_arn,
-      "arn:aws:s3:::${local.scripts_bucket}/lambda/*",
-    ]
-  }
-
-  statement {
-    sid           = "NoOtherFunctionsSettings"
+    sid           = "NoDataReads"
     effect        = "Deny"
-    actions       = ["lambda:GetFunction", "lambda:GetFunctionConfiguration", "lambda:ListFunctions"]
-    not_resources = [local.extract_function, "${local.extract_function}:*"]
+    actions       = ["s3:GetObject", "s3:GetObjectVersion"]
+    not_resources = [local.state_objects_arn]
   }
 
   # Reading one connection needs both the catalog and the connection, so the catalog is left
@@ -347,19 +327,6 @@ data "aws_iam_policy_document" "plan_permissions" {
       ]
       resources = ["*"]
     }
-  }
-
-  # The shop extract Lambda: refreshing the function and its schedule. Read-only.
-  statement {
-    sid    = "ReadShopExtract"
-    effect = "Allow"
-    actions = [
-      "lambda:Get*",
-      "lambda:List*",
-      "scheduler:Get*",
-      "scheduler:List*",
-    ]
-    resources = ["*"]
   }
 
   # The lookups of the extracts' network: the database cluster, its subnet group, the VPC's
@@ -585,43 +552,8 @@ data "aws_iam_policy_document" "deploy_permissions" {
     resources = [local.cicd_roles, local.cicd_policies]
   }
 
-  # The extract exists only in prod (see local.extract_function).
-  dynamic "statement" {
-    for_each = local.is_prod ? [1] : []
-    content {
-      sid    = "ManageShopExtractLambda"
-      effect = "Allow"
-      actions = [
-        "lambda:CreateFunction",
-        "lambda:DeleteFunction",
-        "lambda:UpdateFunctionCode",
-        "lambda:UpdateFunctionConfiguration",
-        "lambda:TagResource",
-        "lambda:UntagResource",
-        "lambda:Get*",
-        "lambda:List*",
-      ]
-      resources = [local.extract_function]
-    }
-  }
-
-  dynamic "statement" {
-    for_each = local.is_prod ? [1] : []
-    content {
-      sid    = "ManageShopExtractSchedule"
-      effect = "Allow"
-      actions = [
-        "scheduler:CreateSchedule",
-        "scheduler:UpdateSchedule",
-        "scheduler:DeleteSchedule",
-        "scheduler:GetSchedule",
-      ]
-      resources = [local.extract_schedule]
-    }
-  }
-
-  # The VPC lookups, and Lambda checking the function's subnets and security group; the Glue
-  # extracts' lookups of their database cluster and its subnet group (modules/extract).
+  # The Glue extracts' lookups of their database cluster, its subnet group and its VPC's
+  # network (modules/extract).
   statement {
     sid       = "DescribeNetworkForExtract"
     effect    = "Allow"
@@ -811,8 +743,6 @@ data "aws_iam_policy_document" "deploy_permissions" {
       resources = [
         local.glue_output_log_group,
         "${local.glue_output_log_group}:*",
-        local.extract_log_group,
-        "${local.extract_log_group}:*",
         local.landings_log_group,
         "${local.landings_log_group}:*",
       ]
@@ -1329,7 +1259,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "billing" {
 # ---------------------------------------------------------------------------
 
 # The most any role of the main stack may do in this environment, whatever policies it is
-# given: the Glue role, and in prod the extract's role and its schedule's role (modules/iam).
+# given: the Glue role, and the extract role where source_servers.yaml names a database user
+# (modules/iam).
 # The deploy role may create or change those roles only while they carry this boundary, so a
 # branch's Terraform applied to dev, or a branch's job code run there, can't reach prod.
 # It allows what those roles need, on this environment's resources only.
@@ -1512,46 +1443,6 @@ data "aws_iam_policy_document" "boundary" {
       effect    = "Allow"
       actions   = ["glue:GetConnection"]
       resources = [local.project_catalog, local.extract_connections]
-    }
-  }
-
-  # prod's extract Lambda: its database login, its log group, its network interfaces in the VPC
-  # (AWSLambdaVPCAccessExecutionRole), and its schedule invoking it. dev has no Lambda.
-  dynamic "statement" {
-    for_each = local.is_prod ? [1] : []
-    content {
-      sid    = "Extract"
-      effect = "Allow"
-      actions = [
-        "rds-db:connect",
-        "logs:CreateLogGroup",
-        "logs:CreateLogStream",
-        "logs:PutLogEvents",
-        "lambda:InvokeFunction",
-      ]
-      resources = [
-        "arn:aws:rds-db:*:${local.account_id}:dbuser:*/*",
-        local.extract_log_group,
-        "${local.extract_log_group}:*",
-        local.extract_function,
-      ]
-    }
-  }
-
-  dynamic "statement" {
-    for_each = local.is_prod ? [1] : []
-    content {
-      sid    = "ExtractNetwork"
-      effect = "Allow"
-      actions = [
-        "ec2:CreateNetworkInterface",
-        "ec2:DescribeNetworkInterfaces",
-        "ec2:DescribeSubnets",
-        "ec2:DeleteNetworkInterface",
-        "ec2:AssignPrivateIpAddresses",
-        "ec2:UnassignPrivateIpAddresses",
-      ]
-      resources = ["*"]
     }
   }
 }

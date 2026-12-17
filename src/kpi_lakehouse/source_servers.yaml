@@ -33,3 +33,7 @@ servers:
         database: shop
         user: extract              # a database user that may only read, logging in with IAM;
                                    # a new user needs the bootstrap applied again
+      prod:
+        cluster: shop-sim
+        database: shop
+        user: extract

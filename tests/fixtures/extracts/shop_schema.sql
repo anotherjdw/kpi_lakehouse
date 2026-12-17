@@ -1,4 +1,4 @@
--- The shop backend's tables, as the extract Lambda reads them. A copy of the shop simulator's
+-- The shop backend's tables, as the extracts read them. A copy of the shop simulator's
 -- schema.sql (e-commerce-model/shop_simulator) without its CREATE USER and GRANT statements,
 -- which a local test database does not need. Keep it in step with that file.
 

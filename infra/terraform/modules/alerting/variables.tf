@@ -26,7 +26,7 @@ variable "alert_email" {
 }
 
 variable "run_record_log_group" {
-  description = "The log group Glue writes the jobs' run records to, one stream per run, which the missed-success metric filters read."
+  description = "The log group Glue writes the jobs' run records to, one stream per run, which the missed-success and failed-run metric filters read."
   type        = string
 }
 
@@ -38,18 +38,16 @@ variable "missed_success_alarms" {
   default = {}
 }
 
+variable "failed_run_alarms" {
+  description = "Jobs with a failed-run alarm, by job name without the prefix: the extracts, which can't publish their own alerts. It fires on a FAILED run record."
+  type        = set(string)
+  default     = []
+}
+
 variable "bucket_names" {
   description = "Bucket names keyed by layer (module.s3.bucket_names), for the sources' missed-landing alarms."
   type        = map(string)
   default     = {}
-}
-
-variable "ingestion_alarms" {
-  description = "Ingestion Lambda functions the team owns, keyed by function name: a failure alarm, and a missed-success alarm after this many whole hours without a SUCCEEDED run record."
-  type = map(object({
-    missed_success_hours = number
-  }))
-  default = {}
 }
 
 variable "landing_alarms" {

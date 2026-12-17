@@ -12,7 +12,7 @@ from pyspark.sql import DataFrame, Row, SparkSession
 from pyspark.sql.types import DataType, StructType, TimestampType
 
 # The one timestamp layout a fixture can be written in when a column's contract sets a
-# `format`: milliseconds and a Z, as the extract Lambda writes them.
+# `format`: milliseconds and a Z, as the extracts write them.
 MILLISECONDS_UTC = "yyyy-MM-dd'T'HH:mm:ss.SSSXXX"
 
 
@@ -113,7 +113,7 @@ def write_source_fixture(
 
     Every value is first checked against `schema`. JSON is written with the json module,
     one file per partition folder: for `json` one JSON array, which the job reads whole with
-    `multiLine`; for `jsonl` one object per line (JSON Lines), as the extract Lambda writes
+    `multiLine`; for `jsonl` one object per line (JSON Lines), as the extracts write
     raw files, which the job reads one record per line. A timestamp column whose metadata
     sets a `format` is written in that layout (see `_timestamp_text`); every other date and
     timestamp as an ISO string. The partition column is left out of the JSON objects, since
