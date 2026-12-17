@@ -955,3 +955,16 @@ module "extract" {
   # END extracts
   # ---------------------------------------------------------------------------
 }
+
+# The extract Lambda's code zip (lambda/lambdas.zip in prod's scripts bucket), the one resource
+# left in state when the Lambda was removed: deleting it needs s3:DeleteObjectVersion, since the
+# bucket is versioned, which the deploy role doesn't have. Terraform forgets it instead; the
+# object stays in the bucket, read by nothing. In dev, which never had the Lambda, this does
+# nothing.
+removed {
+  from = module.lambda
+
+  lifecycle {
+    destroy = false
+  }
+}
