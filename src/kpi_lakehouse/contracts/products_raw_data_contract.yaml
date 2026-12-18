@@ -27,6 +27,8 @@ customProperties:
     value: shop
   - property: readMode
     value: snapshot                # incremental | snapshot | full
+  - property: retentionDays
+    value: 400                     # days this dataset's files are kept; 60 when left out
 slaProperties:
   # Alert when no new file has landed in this source's folder for this many hours.
   # Set it to the longest normal gap between files plus 2 hours, or null for no alarm.
