@@ -22,7 +22,7 @@ variable "bucket_names" {
 }
 
 variable "lifecycle_rules_enabled" {
-  description = "Whether to enable intelligent-tiering and noncurrent version expiration lifecycle rules."
+  description = "Whether to enable the lifecycle rules: intelligent-tiering, noncurrent version expiration, retention per dataset and the removal of expired delete markers."
   type        = bool
   default     = true
 }
@@ -42,4 +42,18 @@ variable "tags" {
 variable "data_expiry_days" {
   description = "Days after which every object in the buckets expires; null keeps objects."
   type        = number
+}
+
+variable "retention_days" {
+  description = "Days the files of each dataset with date folders are kept, keyed by \"<layer>/<dataset>\": the contract's retentionDays, or 60. Capped by data_expiry_days where that is set."
+  type        = map(number)
+  default     = {}
+
+  validation {
+    condition = alltrue([
+      for key, days in var.retention_days :
+      length(split("/", key)) == 2 && days >= 1 && floor(days) == days
+    ])
+    error_message = "Each retention_days key must be \"<layer>/<dataset>\", and each value a whole number of days, 1 or more."
+  }
 }

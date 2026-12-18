@@ -29,6 +29,25 @@ module "s3" {
   noncurrent_version_expiration_days = var.noncurrent_version_expiration_days
   tags                               = var.tags
   data_expiry_days                   = var.data_expiry_days
+
+  # How long each raw dataset with date folders keeps its files: its source contract's
+  # retentionDays, or 60. The tool will write this map; here it is written by hand.
+  # ---------------------------------------------------------------------------
+  # BEGIN retention (managed by engineering-automation -- do not edit by hand)
+  # >>> AMEND:RETENTION
+  retention_days = {
+    "raw/customers"       = 400
+    "raw/fx_rates"        = 60
+    "raw/marketing_spend" = 60
+    "raw/order_items"     = 60
+    "raw/orders"          = 60
+    "raw/products"        = 400
+    "raw/returns"         = 60
+    "raw/session_events"  = 60
+  }
+  # <<< AMEND:RETENTION
+  # END retention
+  # ---------------------------------------------------------------------------
 }
 
 module "iam" {

@@ -8,6 +8,17 @@ locals {
     ManagedBy   = "terraform"
     Module      = "s3"
   })
+
+  # Each bucket's retention rules, by layer: one per dataset in var.retention_days, keyed by its
+  # folder. Where the buckets expire everything (data_expiry_days, dev's 7), a dataset keeps its
+  # files no longer than that, whatever its contract says.
+  retention_rules = {
+    for layer in keys(var.bucket_names) : layer => {
+      for key, days in var.retention_days : split("/", key)[1] => (
+        var.data_expiry_days == null ? days : min(days, var.data_expiry_days)
+      ) if split("/", key)[0] == layer
+    }
+  }
 }
 
 resource "aws_s3_bucket" "medallion" {
@@ -58,6 +69,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "medallion" {
     id     = "cost-management"
     status = "Enabled"
 
+    # Every object in the bucket.
+    filter {}
+
     transition {
       days          = 0
       storage_class = "INTELLIGENT_TIERING"
@@ -71,6 +85,39 @@ resource "aws_s3_bucket_lifecycle_configuration" "medallion" {
       content {
         days = expiration.value
       }
+    }
+  }
+
+  # Retention per dataset: the files under the dataset's folder expire this many days after
+  # they were written, whatever the date in their folder's name. The bucket is versioned, so an
+  # expired file is kept as a noncurrent version for noncurrent_version_expiration_days more.
+  dynamic "rule" {
+    for_each = local.retention_rules[each.key]
+    content {
+      id     = "retention-${rule.key}"
+      status = "Enabled"
+
+      filter {
+        prefix = "${rule.key}/"
+      }
+
+      expiration {
+        days = rule.value
+      }
+    }
+  }
+
+  # An expired file leaves a delete marker in its place. Once its noncurrent version has gone
+  # too, the marker hides nothing, so it is removed. S3 takes this setting only in a rule of
+  # its own, without days.
+  rule {
+    id     = "expired-delete-markers"
+    status = "Enabled"
+
+    filter {}
+
+    expiration {
+      expired_object_delete_marker = true
     }
   }
 }
