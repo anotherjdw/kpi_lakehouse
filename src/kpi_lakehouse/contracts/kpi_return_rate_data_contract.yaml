@@ -27,14 +27,11 @@ schema:
       - name: category_id_level_1
         logicalType: string
         physicalType: string
-        required: false
+        required: true
         description: >
-          Level 1 category of the product version ordered. Null for order lines with no product
-          version on order_date.
+          Level 1 category of the product version ordered. unknown for order lines with no product version on order_date."
         primaryKey: true
         classification: internal
-        relationships:
-          - to: categories.category_id
         examples: [ CAT-0001, CAT-0002 ]
       - name: units_sold
         logicalType: integer

@@ -78,6 +78,9 @@ module "finops" {
   cost_alert_email    = var.cost_alerts_enabled ? var.cost_alert_email : []
   tags                = var.tags
 
+  # ---------------------------------------------------------------------------
+  # BEGIN FinOps settings (managed by engineering-automation -- do not edit by hand)
+  # >>> AMEND:FINOPS
   monthly_budget_usd = 25
   budget_alert_percentages = {
     actual     = [80, 100]
@@ -85,6 +88,9 @@ module "finops" {
   }
   log_retention_days = 30
   anomaly_alert_usd  = 5
+  # <<< AMEND:FINOPS
+  # END FinOps settings
+  # ---------------------------------------------------------------------------
 }
 
 module "catalog" {
@@ -429,7 +435,7 @@ module "catalog" {
         { name = "month", type = "date", comment = "First day of the calendar month the orders were placed in (UTC). Partition column." },
       ]
       columns = [
-        { name = "category_id_level_1", type = "string", nullable = true, comment = "Level 1 category of the product version ordered. Null for order lines with no product version on order_date." },
+        { name = "category_id_level_1", type = "string", nullable = false, comment = "Level 1 category of the product version ordered. unknown for order lines with no product version on order_date.\"" },
         { name = "units_sold", type = "int", nullable = false, comment = "Units ordered on the non-cancelled order lines placed in month." },
         { name = "units_returned", type = "int", nullable = false, comment = "Units returned on those order lines, over their received and refunded returns. 0 when none." },
         { name = "net_refunds_eur", type = "decimal(12,2)", nullable = false, comment = "Refunds on those order lines in Euros, excluding VAT, converted at the order-date rate. 0.00 when none." },
@@ -878,6 +884,7 @@ module "alerting" {
   data_product = var.data_product
   environment  = var.environment
   alert_email  = var.alerts_enabled ? var.alert_email : []
+  bucket_names = module.s3.bucket_names
   tags         = var.tags
 
   run_record_log_group = module.finops.run_record_log_group
@@ -890,6 +897,9 @@ module "alerting" {
   # missed-success alarm after its server's missed_success_hours in source_servers.yaml, and a
   # failed-run alarm. Keyed by the Glue job's name without the prefix. The tool will write both
   # maps; here they are written by hand.
+  # ---------------------------------------------------------------------------
+  # BEGIN alarms (managed by engineering-automation -- do not edit by hand)
+  # >>> AMEND:ALERTS
   missed_success_alarms = {
     for k, v in {
       "extract-categories_raw"  = { missed_success_hours = 26 }
@@ -911,13 +921,15 @@ module "alerting" {
 
   # Missed landings (A5b): 26 hours (24 + 2) for sources that still land once a day, whatever
   # the Glue workflow's schedule.
-  bucket_names = module.s3.bucket_names
   landing_alarms = {
     for k, v in {
       session_events  = { layer = "raw", missed_landing_hours = 26 }
       marketing_spend = { layer = "raw", missed_landing_hours = 26 }
     } : k => v if var.alerts_enabled
   }
+  # <<< AMEND:ALERTS
+  # END alarms
+  # ---------------------------------------------------------------------------
 }
 
 # ---------------------------------------------------------------------------
