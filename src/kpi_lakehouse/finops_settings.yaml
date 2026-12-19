@@ -1,0 +1,10 @@
+# FinOps settings for this project. Generation-time input; never deployed.
+# Fill in every value shaped like <...>. Unknown fields and leftover <...> values fail validation.
+finops:
+  monthly_budget_usd: 25          # one budget for dev and prod together
+  # 1 to 1000; at most five percentages in both lists together, as AWS takes per budget.
+  budget_alert_percentages:
+    actual: [80, 100]             # alert when actual spend reaches these % of the budget
+    forecasted: [100]             # alert when the month's forecast reaches these %
+  log_retention_days: 30          # one of CloudWatch's allowed values
+  anomaly_alert_usd: 5            # alert when an anomaly's cost impact reaches this

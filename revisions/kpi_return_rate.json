@@ -1,0 +1,29 @@
+{
+  "body": {
+    "aggregate_monthly_returns": "61dc42f2045c",
+    "create_is_final_column": "38ed9d27ce38",
+    "create_return_rate_column": "d6839955d6a8",
+    "fill_unknown_category": "f39ada1c2f29"
+  },
+  "expected_rows": {
+    "aggregate_monthly_returns": "700657eee218",
+    "create_is_final_column": "6bda351d3776",
+    "create_month_column": "a1f5991edba0",
+    "create_return_rate_column": "7c1ba4959ed1",
+    "fill_unknown_category": "983656808a0e",
+    "filter_complete_months": "1594d4b2e52e",
+    "filter_completed_orders": "37f6de4fc002",
+    "join_category_data_to_fact_order_line": "18d00ec7e3fc",
+    "select_category_level": "433aa458e4ed"
+  },
+  "input_rows": {
+    "dim_product": "171aed146947",
+    "fact_order_line": "0f8ef19fce35"
+  },
+  "refactor_code": {
+    "src/kpi_lakehouse/jobs/kpi_return_rate/kpi_return_rate_transformations.py": "145ffd5bd6b9",
+    "tests/fixtures/kpi_return_rate/expected.py": "5a1fee89a8f8",
+    "tests/integration/test_kpi_return_rate_integration.py": "87ddf98648e4",
+    "tests/unit/kpi_return_rate/test_kpi_return_rate_transformations.py": "c64f604a5de4"
+  }
+}

@@ -35,6 +35,7 @@ OUTPUT_SCHEMA = schema_definitions.kpi_return_rate_schema
 # The output contract's non-nullable columns.
 NOT_NULL_COLUMNS = [
     "month",
+    "category_id_level_1",
     "units_sold",
     "units_returned",
     "net_refunds_eur",

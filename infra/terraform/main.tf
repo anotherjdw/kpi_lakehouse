@@ -78,6 +78,9 @@ module "finops" {
   cost_alert_email    = var.cost_alerts_enabled ? var.cost_alert_email : []
   tags                = var.tags
 
+  # ---------------------------------------------------------------------------
+  # BEGIN FinOps settings (managed by engineering-automation -- do not edit by hand)
+  # >>> AMEND:FINOPS
   monthly_budget_usd = 25
   budget_alert_percentages = {
     actual     = [80, 100]
@@ -85,6 +88,9 @@ module "finops" {
   }
   log_retention_days = 30
   anomaly_alert_usd  = 5
+  # <<< AMEND:FINOPS
+  # END FinOps settings
+  # ---------------------------------------------------------------------------
 }
 
 module "catalog" {
@@ -181,7 +187,7 @@ module "catalog" {
         { name = "order_date", type = "date", comment = "Date the order was placed (UTC)." },
       ]
       columns = [
-        { name = "export_date", type = "date", nullable = false, comment = "Date the record was exported. Partition column; not the order date." },
+        { name = "export_date", type = "date", nullable = false, comment = "Date the record was exported; not the order date." },
         { name = "order_id", type = "string", nullable = false, comment = "Natural key of the order." },
         { name = "customer_id", type = "string", nullable = false, comment = "Foreign key to customers.customer_id." },
         { name = "session_id", type = "string", nullable = true, comment = "Foreign key to session_events.session_id. Null for orders placed by customer service or without a tracked session." },
@@ -228,15 +234,15 @@ module "catalog" {
         { name = "update_date", type = "date", comment = "Date this status version was written (UTC). The latest version per return_id is the current one." },
       ]
       columns = [
-        { name = "export_date", type = "date", nullable = false, comment = "Date the record was exported. Partition column." },
+        { name = "export_date", type = "date", nullable = false, comment = "Date the record was exported." },
         { name = "return_id", type = "string", nullable = false, comment = "Natural key of the return." },
         { name = "order_id", type = "string", nullable = false, comment = "Foreign key to orders.order_id." },
         { name = "line_number", type = "int", nullable = false, comment = "With order_id, foreign key to order_items." },
         { name = "product_id", type = "string", nullable = false, comment = "Foreign key to products.product_id; repeats the order line's product." },
         { name = "requested_ts", type = "timestamp", nullable = false, comment = "Time the customer registered the return (UTC)." },
         { name = "quantity_returned", type = "int", nullable = false, comment = "Units returned; at most the order line's quantity." },
-        { name = "return_reason", type = "string", nullable = false, comment = "wrong_size | damaged | not_as_described | changed_mind | other." },
-        { name = "return_status", type = "string", nullable = false, comment = "requested | received | refunded | rejected." },
+        { name = "return_reason", type = "string", nullable = false, comment = "Why the customer returned the line." },
+        { name = "return_status", type = "string", nullable = false, comment = "Status of this version of the return." },
         { name = "updated_at", type = "timestamp", nullable = false, comment = "Time this status version was written (UTC). The latest version per return_id is the current one." },
         { name = "tax_rate", type = "decimal(5,4)", nullable = true, comment = "VAT rate of the returned order line, e.g. 0.1900. Null when the order line isn't in the order_items rows read." },
         { name = "refund_amount_eur", type = "decimal(12,2)", nullable = true, comment = "Amount refunded in Euros, including VAT. Null until return_status is refunded." },
@@ -256,14 +262,14 @@ module "catalog" {
         { name = "session_id", type = "string", nullable = false, comment = "Session the event belongs to; a session ends after 30 minutes of inactivity." },
         { name = "anonymous_id", type = "string", nullable = false, comment = "Device cookie or app install ID, stable across sessions on one device." },
         { name = "customer_id", type = "string", nullable = true, comment = "Foreign key to customers.customer_id. Set only after the visitor logs in, so it can change within a session." },
-        { name = "event_type", type = "string", nullable = false, comment = "page_view | product_view | add_to_cart | begin_checkout | purchase." },
+        { name = "event_type", type = "string", nullable = false, comment = "What the visitor did." },
         { name = "product_id", type = "string", nullable = true, comment = "Foreign key to products.product_id for product_view and add_to_cart events." },
         { name = "order_id", type = "string", nullable = true, comment = "Foreign key to orders.order_id for purchase events." },
         { name = "utm_source", type = "string", nullable = true, comment = "utm_source of the landing URL, e.g. google, facebook, newsletter." },
         { name = "utm_medium", type = "string", nullable = true, comment = "utm_medium of the landing URL, e.g. cpc, paid_social, email, affiliate." },
         { name = "utm_campaign", type = "string", nullable = true, comment = "utm_campaign of the landing URL; matches marketing_spend.utm_campaign." },
         { name = "referrer_domain", type = "string", nullable = true, comment = "Domain of the HTTP referrer. Null for direct visits and in-app navigation." },
-        { name = "device_type", type = "string", nullable = false, comment = "desktop | mobile_web | ios_app | android_app." },
+        { name = "device_type", type = "string", nullable = false, comment = "The kind of device the event came from." },
         { name = "country_code", type = "string", nullable = true, comment = "ISO 3166-1 alpha-2 country derived from the IP address." },
         { name = "mkt_channel", type = "string", nullable = true, comment = "The marketing channel from which the customer entered the website." },
       ]
@@ -309,7 +315,7 @@ module "catalog" {
       dataset     = "dim_product"
       description = "Dimension table containing key information about the product catalog and the category hierarchy of products."
       partition_keys = [
-        { name = "valid_from", type = "date", comment = "Snapshot date on which this version of the product's record was first observed. The underlying change may have taken effect earlier, between the previous snapshot and this one. Partition column" },
+        { name = "valid_from", type = "date", comment = "Snapshot date on which this version of the product's record was first observed. The underlying change may have taken effect earlier, between the previous snapshot and this one. Partition column." },
       ]
       columns = [
         { name = "product_id", type = "string", nullable = false, comment = "Natural key of the product." },
@@ -429,7 +435,7 @@ module "catalog" {
         { name = "month", type = "date", comment = "First day of the calendar month the orders were placed in (UTC). Partition column." },
       ]
       columns = [
-        { name = "category_id_level_1", type = "string", nullable = true, comment = "Level 1 category of the product version ordered. Null for order lines with no product version on order_date." },
+        { name = "category_id_level_1", type = "string", nullable = false, comment = "Level 1 category of the product version ordered. unknown for order lines with no product version on order_date.\"" },
         { name = "units_sold", type = "int", nullable = false, comment = "Units ordered on the non-cancelled order lines placed in month." },
         { name = "units_returned", type = "int", nullable = false, comment = "Units returned on those order lines, over their received and refunded returns. 0 when none." },
         { name = "net_refunds_eur", type = "decimal(12,2)", nullable = false, comment = "Refunds on those order lines in Euros, excluding VAT, converted at the order-date rate. 0.00 when none." },
@@ -467,6 +473,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 2
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -485,6 +492,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 5
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -505,6 +513,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 5
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -525,6 +534,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 2
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -543,6 +553,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 5
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -564,6 +575,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 5
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -594,6 +606,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 2
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -616,6 +629,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 2
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -637,6 +651,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 2
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -661,6 +676,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 2
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -681,6 +697,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 2
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -703,6 +720,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 2
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -725,6 +743,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 2
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -747,6 +766,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 2
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -769,6 +789,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 2
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -789,6 +810,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 2
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -811,6 +833,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 2
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -831,6 +854,7 @@ module "glue" {
         max_concurrent_runs = 2
         max_retries         = 0
         number_of_workers   = 2
+        timeout_minutes     = 60
         worker_type         = "G.1X"
       }
       arguments = {
@@ -878,6 +902,7 @@ module "alerting" {
   data_product = var.data_product
   environment  = var.environment
   alert_email  = var.alerts_enabled ? var.alert_email : []
+  bucket_names = module.s3.bucket_names
   tags         = var.tags
 
   run_record_log_group = module.finops.run_record_log_group
@@ -890,34 +915,34 @@ module "alerting" {
   # missed-success alarm after its server's missed_success_hours in source_servers.yaml, and a
   # failed-run alarm. Keyed by the Glue job's name without the prefix. The tool will write both
   # maps; here they are written by hand.
+  # ---------------------------------------------------------------------------
+  # BEGIN alarms (managed by engineering-automation -- do not edit by hand)
+  # >>> AMEND:ALERTS
   missed_success_alarms = {
-    for k, v in {
-      "extract-categories_raw"  = { missed_success_hours = 26 }
-      "extract-customers_raw"   = { missed_success_hours = 26 }
-      "extract-order_items_raw" = { missed_success_hours = 26 }
-      "extract-orders_raw"      = { missed_success_hours = 26 }
-      "extract-products_raw"    = { missed_success_hours = 26 }
-      "extract-returns_raw"     = { missed_success_hours = 26 }
-    } : k => v if var.alerts_enabled
+    "extract-categories_raw"  = { missed_success_hours = 26 }
+    "extract-customers_raw"   = { missed_success_hours = 26 }
+    "extract-order_items_raw" = { missed_success_hours = 26 }
+    "extract-orders_raw"      = { missed_success_hours = 26 }
+    "extract-products_raw"    = { missed_success_hours = 26 }
+    "extract-returns_raw"     = { missed_success_hours = 26 }
   }
-  failed_run_alarms = var.alerts_enabled ? toset([
+
+  failed_run_alarms = [
     "extract-categories_raw",
     "extract-customers_raw",
     "extract-order_items_raw",
     "extract-orders_raw",
     "extract-products_raw",
     "extract-returns_raw",
-  ]) : toset([])
+  ]
 
-  # Missed landings (A5b): 26 hours (24 + 2) for sources that still land once a day, whatever
-  # the Glue workflow's schedule.
-  bucket_names = module.s3.bucket_names
   landing_alarms = {
-    for k, v in {
-      session_events  = { layer = "raw", missed_landing_hours = 26 }
-      marketing_spend = { layer = "raw", missed_landing_hours = 26 }
-    } : k => v if var.alerts_enabled
+    "raw/marketing_spend" = { layer = "raw", dataset = "marketing_spend", missed_landing_hours = 26, owner = "Marketing (ad platform exports)" }
+    "raw/session_events"  = { layer = "raw", dataset = "session_events", missed_landing_hours = 26, owner = "Tracking collector" }
   }
+  # <<< AMEND:ALERTS
+  # END alarms
+  # ---------------------------------------------------------------------------
 }
 
 # ---------------------------------------------------------------------------
@@ -970,6 +995,8 @@ module "extract" {
     products_raw    = { server = "shop", layer = "raw", dataset = "products" }
     returns_raw     = { server = "shop", layer = "raw", dataset = "returns" }
   }
+
+  cost_per_hour_usd = "0.58"
   # <<< AMEND:EXTRACTS
   # END extracts
   # ---------------------------------------------------------------------------

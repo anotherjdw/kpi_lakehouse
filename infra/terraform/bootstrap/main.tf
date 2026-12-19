@@ -1432,6 +1432,13 @@ data "aws_iam_policy_document" "boundary" {
         variable = "aws:TagKeys"
         values   = ["aws-glue-service-resource"]
       }
+      # ForAllValues holds for a request that names no tag key, and a DeleteTags call that
+      # names none deletes every tag of the resource, so a request must name its keys.
+      condition {
+        test     = "Null"
+        variable = "aws:TagKeys"
+        values   = ["false"]
+      }
     }
   }
 

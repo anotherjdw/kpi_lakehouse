@@ -133,22 +133,39 @@ def filter_complete_months(create_month_column_result: DataFrame) -> DataFrame:
     return create_month_column_result.filter(F.col("month") >= F.lit(min_order_date))
 
 
-def aggregate_monthly_returns(filter_complete_months_result: DataFrame) -> DataFrame:
+def fill_unknown_category(filter_complete_months_result: DataFrame) -> DataFrame:
+    """Replace a null category_id_level_1 with "unknown".
+
+    Args:
+        filter_complete_months_result: Order line data with an optional
+            category_id_level_1 column.
+
+    Returns:
+        DataFrame with the same columns, where category_id_level_1 is never
+        null.
+    """
+    return filter_complete_months_result.withColumn(
+        "category_id_level_1", F.coalesce(F.col("category_id_level_1"), F.lit("unknown"))
+    )
+
+
+def aggregate_monthly_returns(fill_unknown_category_result: DataFrame) -> DataFrame:
     """Aggregate sales and return metrics by month and category.
 
     Groups the input DataFrame by month and category_id_level_1, computing
     total units sold, units returned, and net refunds in EUR.
 
     Args:
-        filter_complete_months_result: DataFrame containing order line data
-            with quantity, returned_quantity, and refund_net_eur columns.
+        fill_unknown_category_result: DataFrame containing order line data
+            with quantity, returned_quantity, and refund_net_eur columns,
+            where category_id_level_1 has no nulls.
 
     Returns:
         DataFrame with one row per (month, category_id_level_1) combination,
         containing aggregated units_sold, units_returned, and net_refunds_eur.
     """
     return (
-        filter_complete_months_result.groupBy("month", "category_id_level_1")
+        fill_unknown_category_result.groupBy("month", "category_id_level_1")
         .agg(
             F.sum("quantity").cast("int").alias("units_sold"),
             F.sum("returned_quantity").cast("int").alias("units_returned"),
@@ -282,7 +299,8 @@ def transform(fact_order_line: DataFrame, dim_product: DataFrame) -> DataFrame:
     )
     create_month_column_result = create_month_column(filter_completed_orders_result)
     filter_complete_months_result = filter_complete_months(create_month_column_result)
-    aggregate_monthly_returns_result = aggregate_monthly_returns(filter_complete_months_result)
+    fill_unknown_category_result = fill_unknown_category(filter_complete_months_result)
+    aggregate_monthly_returns_result = aggregate_monthly_returns(fill_unknown_category_result)
     create_return_rate_column_result = create_return_rate_column(aggregate_monthly_returns_result)
     create_is_final_column_result = create_is_final_column(
         create_return_rate_column_result,

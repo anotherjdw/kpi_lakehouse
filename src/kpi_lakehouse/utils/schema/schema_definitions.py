@@ -385,7 +385,7 @@ kpi_return_rate_schema = StructType(
         StructField(
             "category_id_level_1",
             StringType(),
-            nullable=True,
+            nullable=False,
             metadata={"primaryKey": True},
         ),
         StructField("units_sold", IntegerType(), nullable=False, metadata={"minimum": "0"}),

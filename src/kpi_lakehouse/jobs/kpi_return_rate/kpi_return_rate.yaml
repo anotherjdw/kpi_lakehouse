@@ -10,7 +10,7 @@ job:
   description: One row per calendar month and level 1 category, with units sold, units returned, net refunds and return rate.
   # The review of this job's test data: null until you review it, then the line that
   # `make review JOB=kpi_return_rate` prints. No tool writes it.
-  review: "14bede274fc1"
+  review: "b7d939c494bf"
   glue:
     worker_type: G.1X
     number_of_workers: 2
@@ -82,11 +82,17 @@ job:
       depends_on: [create month column]
       output:
         grain_change: false
+    - name: fill unknown category
+      description: Replace a null category_id_level_1 with "unknown".
+      inputs: [ filter complete months ]
+      depends_on: [ filter complete months ]
+      output:
+        grain_change: false
     - name: aggregate monthly returns
       description: >
           Group by month and category_id_level_1, and aggregate as follows: units_sold is the sum of quantity; units_returned is the sum of returned_quantity; net_refunds_eur is the sum of refund_net_eur.
-      inputs: [filter complete months]
-      depends_on: [filter complete months]
+      inputs: [fill unknown category]
+      depends_on: [fill unknown category]
       output:
         grain_change: true
         columns:
@@ -95,7 +101,7 @@ job:
             required: true
           - name: category_id_level_1
             type: string
-            required: false
+            required: true
           - name: units_sold
             type: int
             required: true
