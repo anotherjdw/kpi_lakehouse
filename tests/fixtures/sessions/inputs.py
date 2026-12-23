@@ -14,9 +14,9 @@ from pyspark.sql import Row
 SESSION_EVENTS_ROWS: list[Row] = [
     # C1 (aggregate_session_events): One session on one date with three events: the first has
     #   mkt_channel paid_search and no customer_id, the second has mkt_channel email and customer_id
-    #   C0041877, the last has a null customer_id and event_type purchase with an order_id. This
-    #   shows the first and last event_ts, the first mkt_channel, the last event_type, the last
-    #   non-null customer_id and the purchase order_id.
+    #   C0041877, the last has a null customer_id, mkt_channel direct and event_type purchase with
+    #   an order_id. This shows the first and last event_ts, the first mkt_channel, the last
+    #   event_type, the last non-null customer_id and the purchase order_id.
     Row(
         event_date=date(2026, 11, 2),
         event_id="b31f07c9e2a84d6590c1e7f3a5d82b46",
@@ -37,9 +37,9 @@ SESSION_EVENTS_ROWS: list[Row] = [
     ),
     # C1 (aggregate_session_events): One session on one date with three events: the first has
     #   mkt_channel paid_search and no customer_id, the second has mkt_channel email and customer_id
-    #   C0041877, the last has a null customer_id and event_type purchase with an order_id. This
-    #   shows the first and last event_ts, the first mkt_channel, the last event_type, the last
-    #   non-null customer_id and the purchase order_id.
+    #   C0041877, the last has a null customer_id, mkt_channel direct and event_type purchase with
+    #   an order_id. This shows the first and last event_ts, the first mkt_channel, the last
+    #   event_type, the last non-null customer_id and the purchase order_id.
     Row(
         event_date=date(2026, 11, 2),
         event_id="5e8a2d01f7c94b3ea6d0b9c4127f8e53",
@@ -60,9 +60,9 @@ SESSION_EVENTS_ROWS: list[Row] = [
     ),
     # C1 (aggregate_session_events): One session on one date with three events: the first has
     #   mkt_channel paid_search and no customer_id, the second has mkt_channel email and customer_id
-    #   C0041877, the last has a null customer_id and event_type purchase with an order_id. This
-    #   shows the first and last event_ts, the first mkt_channel, the last event_type, the last
-    #   non-null customer_id and the purchase order_id.
+    #   C0041877, the last has a null customer_id, mkt_channel direct and event_type purchase with
+    #   an order_id. This shows the first and last event_ts, the first mkt_channel, the last
+    #   event_type, the last non-null customer_id and the purchase order_id.
     Row(
         event_date=date(2026, 11, 2),
         event_id="a1c4e7f0293b4d58b6a2c0d9e8f71a35",
@@ -79,7 +79,7 @@ SESSION_EVENTS_ROWS: list[Row] = [
         referrer_domain=None,
         device_type="desktop",
         country_code="DE",
-        mkt_channel=None,
+        mkt_channel="direct",
     ),
     # C2 (optional columns): every optional column empty
     Row(
@@ -98,7 +98,7 @@ SESSION_EVENTS_ROWS: list[Row] = [
         referrer_domain=None,
         device_type="mobile_web",
         country_code=None,
-        mkt_channel=None,
+        mkt_channel="direct",
     ),
     # C3 (dates): rows on two or more dates of the column the source is read by
     Row(
@@ -155,7 +155,7 @@ SESSION_EVENTS_ROWS: list[Row] = [
         referrer_domain=None,
         device_type="mobile_web",
         country_code=None,
-        mkt_channel=None,
+        mkt_channel="email",
     ),
     # C4 (shared key): two rows with the same values in the output's key
     Row(
@@ -174,6 +174,6 @@ SESSION_EVENTS_ROWS: list[Row] = [
         referrer_domain=None,
         device_type="mobile_web",
         country_code=None,
-        mkt_channel=None,
+        mkt_channel="email",
     ),
 ]

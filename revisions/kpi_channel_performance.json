@@ -1,0 +1,23 @@
+{
+  "body": {
+    "aggregate_sessions": "24b55020f556",
+    "combine_channel_metrics": "a53e11dea768",
+    "create_return_on_ad_spend": "939aa25e98a4"
+  },
+  "expected_rows": {
+    "aggregate_sessions": "2924413aedbe",
+    "combine_channel_metrics": "39981af8f438",
+    "create_conversion_rate": "5ff4365a4215",
+    "create_date_key": "21513bdc7527",
+    "create_return_on_ad_spend": "fc4add87b114",
+    "fill_missing_metrics": "14e8388f5683"
+  },
+  "input_rows": {
+    "fact_order_line": "127bf0443265",
+    "fact_session": "85fd873113d5",
+    "marketing_spend": "9cd0ebf85d54"
+  },
+  "refactor_code": {
+    "tests/integration/test_kpi_channel_performance_integration.py": "6a7142442b4b"
+  }
+}

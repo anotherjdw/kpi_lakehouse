@@ -163,10 +163,12 @@ def combine_channel_metrics(
         found across all three inputs, with columns for sessions,
         converted_sessions, attributed_net_revenue_eur, and spend_eur.
     """
-    join_keys = ["date", "mkt_channel"]
     combined = aggregate_sessions_result.join(
-        aggregate_attributed_revenue_result, on=join_keys, how="full"
-    ).join(aggregate_marketing_spend_result, on=join_keys, how="full")
+        aggregate_attributed_revenue_result, on=["date", "mkt_channel"], how="full"
+    )
+    combined = combined.join(
+        aggregate_marketing_spend_result, on=["date", "mkt_channel"], how="full"
+    )
     return combined.select(
         F.col("date"),
         F.col("mkt_channel"),
@@ -246,6 +248,7 @@ def create_return_on_ad_spend(create_conversion_rate_result: DataFrame) -> DataF
 
     Computes ROAS as attributed_net_revenue_eur divided by spend_eur,
     returning null when spend_eur is zero to avoid division by zero errors.
+    The mkt_channel column is required and is passed through unchanged.
 
     Args:
         create_conversion_rate_result: DataFrame containing marketing channel

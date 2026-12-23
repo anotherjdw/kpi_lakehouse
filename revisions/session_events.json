@@ -1,0 +1,14 @@
+{
+  "body": {
+    "derive_marketing_channel": "262e7098b5d0"
+  },
+  "expected_rows": {
+    "derive_marketing_channel": "9392d29a47ba"
+  },
+  "input_rows": {
+    "session_events": "e89d90f8bb36"
+  },
+  "refactor_code": {
+    "tests/integration/test_session_events_integration.py": "386d65e69a8a"
+  }
+}

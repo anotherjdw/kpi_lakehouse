@@ -37,6 +37,7 @@ NOT_NULL_COLUMNS = [
     "session_id",
     "event_date",
     "first_event_time",
+    "first_mkt_channel",
     "last_event_type",
 ]
 

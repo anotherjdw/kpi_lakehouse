@@ -30,10 +30,10 @@ schema:
       - name: mkt_channel
         logicalType: string
         physicalType: string
-        required: false
+        required: true
         description: >
           Marketing channel: paid_search | paid_social | affiliate | email | organic_search |
-          referral | direct. Null for sessions fact_session has no channel for.
+          referral | direct.
         classification: internal
         primaryKey: true
         enum:
