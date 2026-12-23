@@ -1,0 +1,688 @@
+"""Tests of the YAML check (scripts/yaml_check.py), on a small project in its own Git repository.
+
+The project holds one job, `daily_sales`, whose output is loaded into a database, and its raw
+source. Each test changes files as a person would, then runs the check or the recording.
+"""
+
+import json
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+from scripts import yaml_check
+
+PACKAGE = Path("src/kpi_lakehouse")
+SPEC = PACKAGE / "jobs/daily_sales/daily_sales.yaml"
+FUNCTIONS = PACKAGE / "jobs/daily_sales/daily_sales_transformations.py"
+CONTRACT = PACKAGE / "contracts/daily_sales_data_contract.yaml"
+SOURCE_CONTRACT = PACKAGE / "contracts/orders_raw_data_contract.yaml"
+SETTINGS = PACKAGE / "finops_settings.yaml"
+SCHEMA_MODULE = Path(yaml_check.SCHEMA_MODULE)
+MAIN_TF = Path(yaml_check.TERRAFORM_MAIN)
+RECORD = Path(yaml_check.RECORD)
+
+FILES = {
+    SPEC: """\
+# The job's spec.
+job:
+  name: daily_sales
+  description: One row per day.
+  review: "aaaaaaaaaaaa"
+  sources:
+    - contract: orders_raw
+      alias: orders
+  sink:
+    contract: daily_sales
+""",
+    CONTRACT: """\
+id: daily_sales
+customProperties:
+  - property: destination
+    value: serving
+schema:
+  - physicalName: daily_sales
+    properties:
+      - name: order_date
+        physicalType: date
+        required: true
+        primaryKey: true
+      - name: channel
+        physicalType: string
+        required: true
+        primaryKey: true
+        enum:
+          - value: web
+          - value: app
+      - name: units
+        physicalType: int
+        required: false
+      - name: gmv_eur
+        physicalType: decimal(12,2)
+        required: true
+        logicalTypeOptions:
+          minimum: 0
+""",
+    SOURCE_CONTRACT: """\
+id: orders_raw
+schema:
+  - physicalName: orders
+    properties:
+      - name: order_id
+        physicalType: string
+        required: true
+        logicalTypeOptions:
+          pattern: "^ORD-[0-9]+$"
+""",
+    SETTINGS: "monthly_budget_usd: 25\n",
+    SCHEMA_MODULE: """\
+from pyspark.sql.types import (
+    DateType,
+    DecimalType,
+    IntegerType,
+    LongType,
+    StringType,
+    StructField,
+    StructType,
+)
+
+daily_sales_schema = StructType(
+    [
+        StructField("order_date", DateType(), nullable=False, metadata={"primaryKey": True}),
+        StructField(
+            "channel",
+            StringType(),
+            nullable=False,
+            metadata={"primaryKey": True, "enum": ["web", "app"]},
+        ),
+        StructField("units", IntegerType(), nullable=True),
+        StructField("gmv_eur", DecimalType(12, 2), nullable=False, metadata={"minimum": "0"}),
+    ]
+)
+
+orders_raw_schema = StructType(
+    [
+        StructField(
+            "order_id", StringType(), nullable=False, metadata={"pattern": "^ORD-[0-9]+$"}
+        ),
+    ]
+)
+""",
+    MAIN_TF: """\
+module "glue" {
+  # >>> AMEND:JOBS
+  jobs = { daily_sales = { timeout_minutes = 60 } }
+  # <<< AMEND:JOBS
+  tags = var.tags
+}
+""",
+    FUNCTIONS: "def sum_sales(orders):\n    return orders\n",
+    PACKAGE / "loads/daily_sales.py": "LOAD = 1\n",
+    PACKAGE / "runtime/load.py": "RUNTIME = 1\n",
+    Path("tests/fixtures/daily_sales/inputs.py"): "ORDERS_ROWS = []\n",
+    Path("tests/fixtures/daily_sales/expected.py"): "SUM_SALES_ROWS = []\n",
+    Path("tests/unit/daily_sales/test_daily_sales_transformations.py"): "UNIT = 1\n",
+    Path("tests/integration/test_daily_sales_integration.py"): "INTEGRATION = 1\n",
+    Path("tests/end_to_end/test_daily_sales_e2e.py"): "END_TO_END = 1\n",
+}
+
+
+def git(root: Path, *arguments: str) -> None:
+    """Run a Git command in the project."""
+    subprocess.run(["git", *arguments], cwd=root, check=True, capture_output=True)
+
+
+def replace(root: Path, path: Path, old: str, new: str) -> None:
+    """Replace one piece of a file's text, which must stand in it exactly once."""
+    text = (root / path).read_text(encoding="utf-8")
+    assert text.count(old) == 1, f"{old!r} stands {text.count(old)} times in {path}"
+    (root / path).write_text(text.replace(old, new), encoding="utf-8")
+
+
+def refused(root: Path, capsys: pytest.CaptureFixture[str]) -> str:
+    """Run the check, which must refuse, and return what it prints."""
+    capsys.readouterr()
+    assert yaml_check.check(root) == 1
+    return capsys.readouterr().out
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The project, recorded, with every file added to Git, on a person's machine."""
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    for path, text in FILES.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    git(tmp_path, "init")
+    assert yaml_check.record(tmp_path) == 0
+    git(tmp_path, "add", "-A")
+    return tmp_path
+
+
+def test_a_recorded_project_passes(project: Path) -> None:
+    assert yaml_check.check(project) == 0
+
+
+def test_a_project_never_recorded_is_refused(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    git(project, "rm", "-f", str(RECORD))
+    assert "run make record-yaml" in refused(project, capsys)
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        (SPEC, "One row per day.", "One row per day and channel."),
+        (CONTRACT, "id: daily_sales", "id: daily_sales\ndescription: Sales."),
+        (SETTINGS, "25", "30"),
+        (FUNCTIONS, "return orders", "return orders.distinct()"),
+        (PACKAGE / "loads/daily_sales.py", "1", "2"),
+        (Path("tests/fixtures/daily_sales/inputs.py"), "[]", "[1]"),
+        (Path("tests/fixtures/daily_sales/expected.py"), "[]", "[1]"),
+        (Path("tests/unit/daily_sales/test_daily_sales_transformations.py"), "1", "2"),
+        (Path("tests/integration/test_daily_sales_integration.py"), "1", "2"),
+        (Path("tests/end_to_end/test_daily_sales_e2e.py"), "1", "2"),
+        (MAIN_TF, "timeout_minutes = 60", "timeout_minutes = 90"),
+    ],
+    ids=lambda value: value.name if isinstance(value, Path) else "",
+)
+def test_a_change_on_either_side_is_refused_until_it_is_recorded(
+    project: Path, capsys: pytest.CaptureFixture[str], path: Path, old: str, new: str
+) -> None:
+    replace(project, path, old, new)
+
+    output = refused(project, capsys)
+    assert re.search(rf"- {re.escape(str(path))}( AMEND:JOBS)? \(changed\)", output)
+
+    assert yaml_check.record(project) == 0
+    assert str(path) in capsys.readouterr().out
+    assert yaml_check.check(project) == 0
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        (SPEC, "aaaaaaaaaaaa", "bbbbbbbbbbbb"),
+        (SPEC, "# The job's spec.", "# The spec of the job."),
+        (MAIN_TF, "tags = var.tags", "tags = {}"),
+        (PACKAGE / "runtime/load.py", "1", "2"),
+    ],
+    ids=["review value", "YAML comment", "main.tf outside the markers", "shared runtime"],
+)
+def test_a_change_nothing_follows_from_passes(
+    project: Path, path: Path, old: str, new: str
+) -> None:
+    replace(project, path, old, new)
+    assert yaml_check.check(project) == 0
+
+
+def test_a_deleted_job_is_refused_until_it_is_recorded(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    git(project, "rm", "-r", "-f", str(SPEC.parent))
+    output = refused(project, capsys)
+    assert f"{SPEC} (recorded, but not in the commit" in output
+    assert f"{FUNCTIONS} (recorded, but not in the commit" in output
+
+    assert yaml_check.record(project) == 0
+    assert f"{SPEC} (deleted)" in capsys.readouterr().out
+    assert yaml_check.check(project) == 0
+
+
+def test_a_new_file_counts_once_it_is_added_to_git(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    new = PACKAGE / "extracts/orders_raw.py"
+    (project / new).parent.mkdir()
+    (project / new).write_text("EXTRACT = 1\n", encoding="utf-8")
+    assert yaml_check.check(project) == 0
+
+    git(project, "add", str(new))
+    assert f"{new} (new)" in refused(project, capsys)
+
+    assert yaml_check.record(project) == 0
+    assert yaml_check.check(project) == 0
+
+    git(project, "rm", "--cached", str(new))
+    assert f"{new} (recorded, but not in the commit" in refused(project, capsys)
+
+
+def test_files_that_belong_to_no_job_do_not_count(project: Path) -> None:
+    for path in (
+        "tests/fixtures/extracts/rows.py",
+        "tests/unit/runtime/test_load.py",
+        "tests/unit/utils/test_catalog.py",
+        "tests/unit/scripts/test_yaml_check.py",
+        "src/kpi_lakehouse/extracts/__init__.py",
+        "docs/notes.yaml",
+    ):
+        (project / path).parent.mkdir(parents=True, exist_ok=True)
+        (project / path).write_text("OTHER = 1\n", encoding="utf-8")
+    git(project, "add", "-A")
+    assert yaml_check.check(project) == 0
+
+
+def test_the_command_checks_and_records_only_with_its_option(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(yaml_check, "ROOT", project)
+    replace(project, FUNCTIONS, "return orders", "return orders.distinct()")
+    before = (project / RECORD).read_bytes()
+    assert yaml_check.main([]) == 1
+    assert (project / RECORD).read_bytes() == before
+    assert yaml_check.main(["--record"]) == 0
+    assert (project / RECORD).read_bytes() != before
+    assert yaml_check.main([]) == 0
+
+
+# --- The contracts and their StructTypes ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "difference"),
+    [
+        ('"units", IntegerType()', '"units", LongType()', "units is int, not bigint"),
+        ("IntegerType(), nullable=True", "IntegerType(), nullable=False", "units is optional"),
+        ('"units"', '"unit"', "units is missing in the StructType"),
+        ('"units"', '"unit"', "unit is only in the StructType"),
+        (
+            '        StructField("units", IntegerType(), nullable=True),\n',
+            '        StructField("units", IntegerType(), nullable=True),\n' * 2,
+            "the StructType repeats one",
+        ),
+        ("daily_sales_schema", "sales_schema", "daily_sales: by its contract, it has no Struct"),
+        ('metadata={"minimum": "0"}', 'metadata={"minimum": "1"}', "gmv_eur has the rules"),
+        ('"enum": ["web", "app"]', '"enum": ["web"]', "channel has the rules"),
+        ("orders_raw_schema", "orders_schema", "orders_raw: by its contract, it has no StructType"),
+        ("orders_raw_schema", "orders_schema", "orders: a StructType without a contract"),
+    ],
+)
+def test_a_contract_that_differs_from_its_struct_type_is_refused(
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+    old: str,
+    new: str,
+    difference: str,
+) -> None:
+    replace(project, SCHEMA_MODULE, old, new)
+    assert difference in refused(project, capsys)
+    assert yaml_check.record(project) == 1
+
+
+def test_only_a_contract_in_use_needs_a_struct_type(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = (project / SOURCE_CONTRACT).read_text(encoding="utf-8")
+    contract = PACKAGE / "contracts/returns_raw_data_contract.yaml"
+    (project / contract).write_text(text.replace("orders", "returns"), encoding="utf-8")
+    assert yaml_check.record(project) == 0
+
+    script = PACKAGE / "extracts/returns_raw.py"
+    (project / script).parent.mkdir()
+    (project / script).write_text("EXTRACT = 1\n", encoding="utf-8")
+    assert yaml_check.record(project) == 1
+    assert "returns_raw: by its contract, it has no StructType" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("type_text", "simple_string"),
+    [
+        ("string", "string"),
+        ("int", "int"),
+        ("bigint", "bigint"),
+        ("smallint", "smallint"),
+        ("tinyint", "tinyint"),
+        ("double", "double"),
+        ("float", "float"),
+        ("boolean", "boolean"),
+        ("date", "date"),
+        ("timestamp", "timestamp"),
+        ("decimal(38, 4)", "decimal(38,4)"),
+    ],
+)
+def test_column_type_reads_every_type_a_contract_may_use(
+    type_text: str, simple_string: str
+) -> None:
+    assert yaml_check.column_type(type_text).simpleString() == simple_string
+
+
+def test_a_decimal_enum_and_every_bound_are_compared_as_text() -> None:
+    entry = {
+        "primaryKey": True,
+        "enum": [{"value": 1.5}, {"value": "2.50"}],
+        "logicalTypeOptions": {"minimum": 0, "exclusiveMaximum": 9.5, "maxLength": 3},
+    }
+    assert yaml_check.column_metadata(entry, yaml_check.column_type("decimal(4,2)")) == {
+        "primaryKey": True,
+        "enum": ["1.5", "2.50"],
+        "minimum": "0",
+        "exclusiveMaximum": "9.5",
+        "maxLength": 3,
+    }
+
+
+def test_columns_in_another_order_are_refused(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    units = "      - name: units\n        physicalType: int\n        required: false\n"
+    replace(project, CONTRACT, units, "")
+    replace(project, CONTRACT, "      - name: order_date\n", f"{units}      - name: order_date\n")
+    assert "its columns are in another order" in refused(project, capsys)
+
+
+def test_a_struct_type_module_that_does_not_run_is_refused(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    replace(project, SCHEMA_MODULE, "    LongType,\n", "    LongerType,\n")
+    assert f"{SCHEMA_MODULE}: it doesn't run" in refused(project, capsys)
+
+
+# --- The five changes a loaded output can't take ------------------------------------------
+
+UNITS = "      - name: units\n        physicalType: int\n        required: false\n"
+CHANNEL = """\
+      - name: channel
+        physicalType: string
+        required: true
+        primaryKey: true
+        enum:
+          - value: web
+          - value: app
+"""
+CHANNEL_FIELD = """\
+        StructField(
+            "channel",
+            StringType(),
+            nullable=False,
+            metadata={"primaryKey": True, "enum": ["web", "app"]},
+        ),
+"""
+UNITS_FIELD = '        StructField("units", IntegerType(), nullable=True),\n'
+
+
+def change_column(root: Path, contract: tuple[str, str], struct: tuple[str, str]) -> None:
+    """Change a column in the contract and in its StructType, as one commit does."""
+    replace(root, CONTRACT, *contract)
+    replace(root, SCHEMA_MODULE, *struct)
+
+
+BREAKING = {
+    "a new required column": (
+        (
+            UNITS,
+            f"{UNITS}      - name: orders\n        physicalType: int\n        required: true\n",
+        ),
+        (
+            UNITS_FIELD,
+            f'{UNITS_FIELD}        StructField("orders", IntegerType(), nullable=False),\n',
+        ),
+        "new column orders is required",
+    ),
+    "an optional column made required": (
+        (UNITS, UNITS.replace("false", "true")),
+        (UNITS_FIELD, UNITS_FIELD.replace("nullable=True", "nullable=False")),
+        "column units was optional and is now required",
+    ),
+    "a type of another kind": (
+        (UNITS, UNITS.replace("int", "string")),
+        (UNITS_FIELD, UNITS_FIELD.replace("IntegerType", "StringType")),
+        "column units changes from int to string",
+    ),
+    "a narrower type": (
+        ("decimal(12,2)", "decimal(10,2)"),
+        ("DecimalType(12, 2)", "DecimalType(10, 2)"),
+        "column gmv_eur changes from decimal(12,2) to decimal(10,2)",
+    ),
+    "a column leaving the key": (
+        ("        primaryKey: true\n        enum:\n", "        enum:\n"),
+        ('metadata={"primaryKey": True, "enum"', 'metadata={"enum"'),
+        "column channel leaves the primary key",
+    ),
+    "an optional column joining the key": (
+        (UNITS, f"{UNITS}        primaryKey: true\n"),
+        (UNITS_FIELD, UNITS_FIELD.replace("=True)", '=True, metadata={"primaryKey": True})')),
+        "column units is optional and in the primary key, which can't hold a null. Leave it out",
+    ),
+    "a key column made optional": (
+        (CHANNEL, CHANNEL.replace("required: true", "required: false")),
+        (CHANNEL_FIELD, CHANNEL_FIELD.replace("nullable=False", "nullable=True")),
+        "column channel is optional and in the primary key, which can't hold a null. Keep requ",
+    ),
+    "a key column removed": (
+        (CHANNEL, ""),
+        (CHANNEL_FIELD, ""),
+        "column channel leaves the primary key",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", BREAKING)
+def test_a_breaking_change_to_a_loaded_output_is_refused_and_never_recorded(
+    project: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    contract, struct, message = BREAKING[case]
+    before = (project / RECORD).read_bytes()
+    change_column(project, contract, struct)
+
+    assert message in refused(project, capsys)
+    assert yaml_check.record(project) == 1
+    assert message in capsys.readouterr().out
+
+    # Before the StructType is changed too, the advice is the same: change the contract.
+    (project / SCHEMA_MODULE).write_text(FILES[SCHEMA_MODULE], encoding="utf-8")
+    output = refused(project, capsys)
+    assert message in output
+    assert "StructType differ" not in output
+    assert (project / RECORD).read_bytes() == before
+
+
+@pytest.mark.parametrize("case", BREAKING)
+def test_an_output_that_is_not_loaded_may_take_any_change(project: Path, case: str) -> None:
+    replace(project, CONTRACT, "property: destination", "property: table")
+    assert yaml_check.record(project) == 0
+    contract, struct, _ = BREAKING[case]
+    change_column(project, contract, struct)
+    assert yaml_check.record(project) == 0
+
+
+@pytest.mark.parametrize(
+    ("contract", "struct"),
+    [
+        (
+            (UNITS, UNITS.replace("int", "bigint")),
+            (UNITS_FIELD, UNITS_FIELD.replace("Integer", "Long")),
+        ),
+        ((UNITS, ""), (UNITS_FIELD, "")),
+        (
+            (UNITS, UNITS + UNITS.replace("units", "orders")),
+            (UNITS_FIELD, UNITS_FIELD + UNITS_FIELD.replace("units", "orders")),
+        ),
+    ],
+    ids=["a wider type", "a removed column", "a new optional column"],
+)
+def test_a_change_the_load_can_apply_is_recorded(
+    project: Path, contract: tuple[str, str], struct: tuple[str, str]
+) -> None:
+    change_column(project, contract, struct)
+    assert yaml_check.record(project) == 0
+    assert yaml_check.check(project) == 0
+
+
+def test_a_removed_column_comes_back_only_in_a_type_its_older_values_fit(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    change_column(project, (UNITS, ""), (UNITS_FIELD, ""))
+    assert yaml_check.record(project) == 0
+    columns = json.loads((project / RECORD).read_text(encoding="utf-8"))["loaded_columns"]
+    assert columns["daily_sales"]["units"] == "int removed"
+    assert yaml_check.record(project) == 0
+
+    after = ("      - name: gmv_eur\n", '        StructField("gmv_eur"')
+    text, field = UNITS.replace("int", "string"), UNITS_FIELD.replace("Integer", "String")
+    change_column(project, (after[0], text + after[0]), (after[1], field + after[1]))
+    assert "column units changes from int to string" in refused(project, capsys)
+    assert yaml_check.record(project) == 1
+
+    change_column(
+        project, (text, UNITS.replace("int", "bigint")), ('units", String', 'units", Long')
+    )
+    assert yaml_check.record(project) == 0
+
+
+def test_undoing_a_recorded_change_is_refused(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    required = "physicalType: decimal(12,2)\n        required: "
+    field = '"gmv_eur", DecimalType(12, 2), nullable='
+    change_column(
+        project, (f"{required}true", f"{required}false"), (f"{field}False", f"{field}True")
+    )
+    assert yaml_check.record(project) == 0
+    change_column(
+        project, (f"{required}false", f"{required}true"), (f"{field}True", f"{field}False")
+    )
+    output = refused(project, capsys)
+    assert "not even to undo or revert an earlier one" in output
+    assert "column gmv_eur was optional and is now required" in output
+
+
+# --- The columns main recorded -------------------------------------------------------------
+
+REQUIRED = "physicalType: decimal(12,2)\n        required: "
+FIELD = '"gmv_eur", DecimalType(12, 2), nullable='
+
+
+def commit(root: Path, message: str) -> None:
+    """Commit every change of the project."""
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-m", message)
+
+
+@pytest.fixture
+def merged(project: Path) -> Path:
+    """The project on a branch, after main took a change that made gmv_eur optional."""
+    commit(project, "First recording")
+    change_column(
+        project, (f"{REQUIRED}true", f"{REQUIRED}false"), (f"{FIELD}False", f"{FIELD}True")
+    )
+    assert yaml_check.record(project) == 0
+    commit(project, "Make gmv_eur optional")
+    git(project, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(project, "switch", "-c", "change")
+    return project
+
+
+def revert_last_commit(root: Path) -> None:
+    """Take the files, the record included, back to the commit before the last."""
+    git(root, "checkout", "HEAD^1", "--", ".")
+
+
+def test_a_revert_of_a_merged_change_is_refused_although_the_record_goes_back_too(
+    merged: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    revert_last_commit(merged)
+    assert "column gmv_eur was optional and is now required" in refused(merged, capsys)
+    assert yaml_check.record(merged) == 1
+
+
+def test_ci_compares_with_the_commit_the_pull_request_merges_into(
+    merged: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git(merged, "update-ref", "-d", "refs/remotes/origin/main")
+    revert_last_commit(merged)
+    commit(merged, "Revert, as the merge commit GitHub checks out")
+    assert yaml_check.check(merged) == 0
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert "column gmv_eur was optional and is now required" in refused(merged, capsys)
+
+
+def test_ci_without_the_commit_it_compares_with_is_refused(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit(project, "The only commit of a shallow checkout")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert "quality's checkout needs fetch-depth: 2" in refused(project, capsys)
+
+
+def test_a_branch_that_is_only_behind_main_passes(merged: Path) -> None:
+    git(merged, "switch", "-c", "behind", "HEAD^1")
+    assert yaml_check.check(merged) == 0
+
+
+def test_a_project_whose_main_has_no_record_yet_passes(project: Path) -> None:
+    git(project, "rm", "--cached", str(RECORD))
+    git(project, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-m", "Before")
+    git(project, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(project, "add", str(RECORD))
+    assert yaml_check.check(project) == 0
+
+
+# --- Files that can't be read --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new", "message"),
+    [
+        (CONTRACT, "name: units", "name: <column>", "schema[0].properties[2].name"),
+        (CONTRACT, "name: units", "name: channel", "one column name twice"),
+        (CONTRACT, "physicalType: int", "physicalType: integer", "column units: 'integer' is no"),
+        (CONTRACT, "physicalType: decimal(12,2)", "physicalType: decimal(2,12)", "column gmv_eur"),
+        (CONTRACT, "        required: false\n", "", "column units: required and primaryKey"),
+        (CONTRACT, "- value: web", "- web", "column channel: enum must be a list"),
+        (CONTRACT, "name: units", "name: [units]", "columns whose names are text"),
+        (CONTRACT, "id: daily_sales", "on: daily_sales", "a key isn't text"),
+        (CONTRACT, "decimal(12,2)", "decimal(39,2)", "column gmv_eur: 'decimal(39,2)' is no"),
+        (CONTRACT, "    properties:\n", "    columns:\n", "isn't a list of named columns"),
+        (SPEC, "job:", "job: [", "isn't valid YAML"),
+        (SETTINGS, "monthly_budget_usd: 25", "25", "holds no keys"),
+        (MAIN_TF, "  # <<< AMEND:JOBS\n", "", "the AMEND:JOBS markers aren't one pair"),
+        (MAIN_TF, "  # >>> AMEND:JOBS\n", "", "the AMEND:JOBS markers aren't one pair"),
+        (
+            MAIN_TF,
+            "  # <<< AMEND:JOBS\n",
+            "  # <<< AMEND:JOBS\n  # >>> AMEND:JOBS\n  # <<< AMEND:JOBS\n",
+            "the AMEND:JOBS markers aren't one pair",
+        ),
+    ],
+)
+def test_a_file_that_cannot_be_read_is_refused_and_named(
+    project: Path, capsys: pytest.CaptureFixture[str], path: Path, old: str, new: str, message: str
+) -> None:
+    replace(project, path, old, new)
+    output = refused(project, capsys)
+    assert f"- {path}: " in output
+    assert message in output
+    assert "Changed since" not in output
+    assert yaml_check.record(project) == 1
+
+
+def test_a_missing_main_tf_is_refused(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (project / MAIN_TF).unlink()
+    assert f"- {MAIN_TF}: " in refused(project, capsys)
+
+
+def test_a_record_with_a_merge_conflict_is_refused_and_kept(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = (project / RECORD).read_text(encoding="utf-8")
+    (project / RECORD).write_text(f"<<<<<<< HEAD\n{text}", encoding="utf-8")
+    assert "after a merge conflict" in refused(project, capsys)
+    assert yaml_check.record(project) == 1
+    assert (project / RECORD).read_text(encoding="utf-8").startswith("<<<<<<<")
+
+
+def test_the_record_holds_one_line_per_file(project: Path) -> None:
+    text = (project / RECORD).read_text(encoding="utf-8")
+    entries = json.loads(text)
+    assert str(SPEC) in entries["files"]
+    for path in entries["files"]:
+        assert sum(f'"{path}"' in line for line in text.splitlines()) == 1
+    assert entries["loaded_columns"]["daily_sales"]["gmv_eur"] == "decimal(12,2) required"
+    assert "orders_raw" not in entries["loaded_columns"]
+
+
+def test_an_unknown_option_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
+    assert yaml_check.main(["--recrod"]) == 2
+    assert "Usage" in capsys.readouterr().out
