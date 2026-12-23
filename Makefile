@@ -61,6 +61,7 @@ package:
 	  -not -path '*/__pycache__/*' \
 	  -not -path 'kpi_lakehouse/contracts/*' \
 	  -not -path 'kpi_lakehouse/source_servers.yaml' \
+	  -not -path 'kpi_lakehouse/destination_servers.yaml' \
 	  -not \( -path '*/jobs/*' -name '*.yaml' \) \
 	  | zip -q -X "$(CURDIR)/lib/kpi_lakehouse.zip" -@
 

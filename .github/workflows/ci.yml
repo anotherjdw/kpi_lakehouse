@@ -5,10 +5,11 @@
 # On a pull request into main, on the pull request's merge commit:
 #   quality and terraform, then plan (a read-only plan against prod, posted as a comment),
 #   then dev-run (Environment dev, one pull request at a time): apply the Terraform to dev,
-#   upload the code, run every job once on its reviewed input rows, and post the results as
-#   one comment, kept up to date. When every file the pull request changes is one nothing in
-#   dev uses (docs, Markdown, job specs, contracts, source_servers.yaml), dev-run skips all
-#   of that, passes and says so in the comment. main's ruleset merges a pull request only
+#   upload the code, run every job once on its reviewed input rows, then the load of each
+#   output a contract gives a destination, and post the results as one comment, kept up to
+#   date. When every file the pull request changes is one nothing in dev uses (docs, Markdown,
+#   job specs, contracts, source_servers.yaml, destination_servers.yaml), dev-run skips all of
+#   that, passes and says so in the comment. main's ruleset merges a pull request only
 #   when quality and dev-run passed on its latest commit and the branch is up to date with main.
 # On the push to main (the merge):
 #   tree-check (main holds exactly the files whose dev-run passed), then prod (Environment
@@ -103,6 +104,7 @@ jobs:
             -not -path '*/__pycache__/*' \
             -not -path 'kpi_lakehouse/contracts/*' \
             -not -path 'kpi_lakehouse/source_servers.yaml' \
+            -not -path 'kpi_lakehouse/destination_servers.yaml' \
             -not \( -path '*/jobs/*' -name '*.yaml' \) \
             | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@
 
@@ -217,10 +219,11 @@ jobs:
           fetch-depth: 2
 
       # The dev run is skipped when every file the pull request changes, against main, is on
-      # this list: nothing dev deploys or the dev run reads uses them. Job specs, contracts and
-      # source_servers.yaml are generation-time input, left out of the zip (the bootstrap reads
-      # source_servers.yaml too, but an admin applies it, not this job). prod still deploys
-      # every merge: its job has no such list. Any other file runs it in full.
+      # this list: nothing dev deploys uses them. Job specs, contracts and the two server files
+      # are generation-time input, left out of the zip (the bootstrap reads the server files too,
+      # but an admin applies it, not this job). The dev run reads which loads there are from
+      # them, but a load itself changes only with main.tf, which isn't on the list. prod still
+      # deploys every merge: its job has no such list. Any other file runs it in full.
       - name: List the files the pull request changes
         id: changes
         run: |
@@ -232,6 +235,7 @@ jobs:
           while IFS= read -r file; do
             if [[ "$file" == docs/* || "$file" == *.md || "$file" == revisions/* ]] \
               || [[ "$file" == src/kpi_lakehouse/source_servers.yaml ]] \
+              || [[ "$file" == src/kpi_lakehouse/destination_servers.yaml ]] \
               || [[ "$file" =~ ^src/kpi_lakehouse/jobs/[^/]+/[^/]+\.yaml$ ]] \
               || [[ "$file" =~ ^src/kpi_lakehouse/contracts/[^/]+\.yaml$ ]]; then
               continue
@@ -259,22 +263,26 @@ jobs:
         working-directory: infra/terraform
         run: terraform apply -auto-approve -var-file=dev.tfvars
 
-      - name: Read dev's scripts bucket and Glue job names
+      - name: Read dev's scripts bucket, Glue job names and loads
         if: ${{ steps.changes.outputs.run == 'true' }}
         id: tf_output
         working-directory: infra/terraform
         run: |
           echo "scripts_bucket=$(terraform output -raw scripts_bucket)" >> "$GITHUB_OUTPUT"
           echo "glue_jobs=$(terraform output -json glue_job_names | jq -c .)" >> "$GITHUB_OUTPUT"
+          echo "load_jobs=$(terraform output -json load_jobs | jq -c .)" >> "$GITHUB_OUTPUT"
 
+      # Two hours, longer than this job may take: the loads run on Flex, whose runs may wait for
+      # free workers, and a login that expired would end the wait without a report.
       - name: Configure AWS credentials (dev's scripts role)
         if: ${{ steps.changes.outputs.run == 'true' }}
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ secrets.AWS_SCRIPTS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 7200
 
-      - name: Build and upload the shared package zip, the job scripts and the extract scripts
+      - name: Build and upload the shared package zip and the job, extract and load scripts
         if: ${{ steps.changes.outputs.run == 'true' }}
         env:
           SCRIPTS_BUCKET: ${{ steps.tf_output.outputs.scripts_bucket }}
@@ -285,6 +293,7 @@ jobs:
             -not -path '*/__pycache__/*' \
             -not -path 'kpi_lakehouse/contracts/*' \
             -not -path 'kpi_lakehouse/source_servers.yaml' \
+            -not -path 'kpi_lakehouse/destination_servers.yaml' \
             -not \( -path '*/jobs/*' -name '*.yaml' \) \
             | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@)
           aws s3 cp "lib/kpi_lakehouse.zip" "s3://$SCRIPTS_BUCKET/lib/kpi_lakehouse.zip"
@@ -298,6 +307,13 @@ jobs:
             contract=$(basename "$script" .py)
             if [ "$contract" != "__init__" ]; then
               aws s3 cp "$script" "s3://$SCRIPTS_BUCKET/scripts/extracts/${contract}.py"
+            fi
+          done
+          # Each load's entry script, where its Glue job looks for it (modules/load).
+          for script in src/kpi_lakehouse/loads/*.py; do
+            contract=$(basename "$script" .py)
+            if [ "$contract" != "__init__" ]; then
+              aws s3 cp "$script" "s3://$SCRIPTS_BUCKET/scripts/loads/${contract}.py"
             fi
           done
 
@@ -321,20 +337,23 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,test]"
 
-      - name: Run every job in dev on its reviewed input rows
+      - name: Run every job in dev on its reviewed input rows, then the loads
         if: ${{ steps.changes.outputs.run == 'true' }}
         env:
           SCRIPTS_BUCKET: ${{ steps.tf_output.outputs.scripts_bucket }}
           GLUE_JOBS: ${{ steps.tf_output.outputs.glue_jobs }}
+          LOAD_JOBS: ${{ steps.tf_output.outputs.load_jobs }}
           REPORT: ${{ runner.temp }}/dev-run-report.md
         run: |
           python -m scripts.dev_run \
             --scripts-bucket "$SCRIPTS_BUCKET" \
             --glue-jobs "$GLUE_JOBS" \
+            --load-jobs "$LOAD_JOBS" \
             --report "$REPORT"
 
       # One comment per pull request, found by its first line and edited on every update.
-      # When the job stopped before the runs, the comment says so and links the run's log.
+      # When the dev run left no report, the comment says that it stopped before it finished and links
+      # the run's log.
       - name: Post the results on the pull request
         if: ${{ !cancelled() }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -357,7 +376,7 @@ jobs:
             } else if (fs.existsSync(process.env.REPORT)) {
               results = fs.readFileSync(process.env.REPORT, 'utf8');
             } else {
-              results = `The dev run stopped before the Glue runs; the [run's log](${runUrl}) says why.`;
+              results = `The dev run stopped before it finished; the [run's log](${runUrl}) says why.`;
             }
             const body = `${marker}\n#### dev-run on ${context.payload.pull_request.head.sha.slice(0, 7)}\n\n${results}\n[The run](${runUrl})`;
             const where = { owner: context.repo.owner, repo: context.repo.repo };
@@ -470,7 +489,7 @@ jobs:
           role-to-assume: ${{ secrets.AWS_SCRIPTS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Build and upload the shared package zip, the job scripts and the extract scripts
+      - name: Build and upload the shared package zip and the job, extract and load scripts
         env:
           SCRIPTS_BUCKET: ${{ steps.tf_output.outputs.scripts_bucket }}
         run: |
@@ -480,6 +499,7 @@ jobs:
             -not -path '*/__pycache__/*' \
             -not -path 'kpi_lakehouse/contracts/*' \
             -not -path 'kpi_lakehouse/source_servers.yaml' \
+            -not -path 'kpi_lakehouse/destination_servers.yaml' \
             -not \( -path '*/jobs/*' -name '*.yaml' \) \
             | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@)
           aws s3 cp "lib/kpi_lakehouse.zip" "s3://$SCRIPTS_BUCKET/lib/kpi_lakehouse.zip"
@@ -493,6 +513,13 @@ jobs:
             contract=$(basename "$script" .py)
             if [ "$contract" != "__init__" ]; then
               aws s3 cp "$script" "s3://$SCRIPTS_BUCKET/scripts/extracts/${contract}.py"
+            fi
+          done
+          # Each load's entry script, where its Glue job looks for it (modules/load).
+          for script in src/kpi_lakehouse/loads/*.py; do
+            contract=$(basename "$script" .py)
+            if [ "$contract" != "__init__" ]; then
+              aws s3 cp "$script" "s3://$SCRIPTS_BUCKET/scripts/loads/${contract}.py"
             fi
           done
 

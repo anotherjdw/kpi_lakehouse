@@ -26,6 +26,7 @@ from pyspark.sql.types import (
 )
 
 from kpi_lakehouse.loads import kpi_channel_performance, kpi_daily_sales, kpi_return_rate
+from kpi_lakehouse.runtime import extract
 from kpi_lakehouse.runtime import load as load_module
 from kpi_lakehouse.runtime.load import Load, table_comment
 from tests.fixtures.kpi_channel_performance import expected as channel_expected
@@ -979,3 +980,112 @@ def test_a_run_that_loads_dates_grants_a_newly_listed_reader(
     assert record["metrics"]["dates_loaded"] != []
     assert record["metrics"]["rebuilt"] is False
     assert can_read(serving, "reader_b", DAILY.table) == (True, True)
+
+
+def test_a_grant_that_fails_takes_the_dates_it_commits_with_back(
+    loads: Loads, serving: pg8000.native.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A normal run grants its readers inside the transaction that replaces the dates, so when
+    the grants fail, the table keeps the rows it held."""
+    rows = written_daily_rows()
+    loads.write_output(DAILY, rows, WRITTEN)
+    loads.run(DAILY, FIRST_RUN, readers=["reader_a"])
+    loads.write_output(DAILY, [Row(**{**rows[0].asDict(), "orders": 1})], NEXT_WRITTEN)
+
+    def refuse(*arguments: Any) -> None:
+        raise RuntimeError("the grants fail")
+
+    monkeypatch.setattr(load_module, "grant_readers", refuse)
+    with pytest.raises(RuntimeError, match="the grants fail"):
+        loads.run(DAILY, NEXT_RUN, readers=["reader_a", "reader_b"])
+
+    assert loads.records[-1]["phase"] == "write"
+    assert loaded(serving, DAILY.table) == rows_of(rows)
+    assert loads.watermark(DAILY) == "2026-12-04T06:28:00.000000Z"
+
+
+def pass_reader_a_rights_on(serving: pg8000.native.Connection, table: str) -> None:
+    """Let reader_a pass its rights on, as only an admin can, and pass them on to reader_b."""
+    serving.run(f"GRANT USAGE ON SCHEMA {SCHEMA} TO reader_a WITH GRANT OPTION")
+    serving.run(f"GRANT SELECT ON {SCHEMA}.{table} TO reader_a WITH GRANT OPTION")
+    serving.run("SET ROLE reader_a")
+    serving.run(f"GRANT USAGE ON SCHEMA {SCHEMA} TO reader_b")
+    serving.run(f"GRANT SELECT ON {SCHEMA}.{table} TO reader_b")
+    serving.run("RESET ROLE")
+
+
+@pytest.mark.parametrize("readers", [["reader_a"], []], ids=["got the right", "gave the right"])
+def test_a_right_passed_on_past_the_readers_list_fails_and_names_both_roles(
+    loads: Loads, serving: pg8000.native.Connection, readers: list[str]
+) -> None:
+    """A load can't take away a right another role gave, so a run that finds an unlisted role
+    on either side of one fails in its prepare step instead of leaving it unnoticed. After the
+    database's owner revokes it as the error says, the next run makes the rights match."""
+    rows = written_daily_rows()
+    loads.write_output(DAILY, rows, WRITTEN)
+    loads.run(DAILY, FIRST_RUN, readers=["reader_a"])
+    pass_reader_a_rights_on(serving, DAILY.table)
+
+    with pytest.raises(ValueError, match="isn't a listed reader: reader_a to reader_b"):
+        loads.run(DAILY, NEXT_RUN, readers=readers)
+
+    assert loads.records[-1]["phase"] == "prepare"
+    assert loaded(serving, DAILY.table) == rows_of(rows)
+
+    serving.run(f"REVOKE ALL ON SCHEMA {SCHEMA} FROM reader_a CASCADE")
+    serving.run(f"REVOKE ALL ON {SCHEMA}.{DAILY.table} FROM reader_a CASCADE")
+    loads.run(DAILY, NEXT_RUN, readers=readers)
+
+    listed = bool(readers)
+    assert can_read(serving, "reader_a", DAILY.table) == (listed, listed)
+    assert can_read(serving, "reader_b", DAILY.table) == (False, False)
+
+
+@pytest.mark.parametrize("readers", [["reader_a"], []], ids=["got the right", "gave the right"])
+def test_a_right_to_the_schema_alone_passed_on_is_found_too(
+    loads: Loads, serving: pg8000.native.Connection, readers: list[str]
+) -> None:
+    """USAGE on the schema passed on, with the table's SELECT left alone, fails the run in the
+    same way, not with Postgres's own error on the REVOKE."""
+    loads.write_output(DAILY, written_daily_rows(), WRITTEN)
+    loads.run(DAILY, FIRST_RUN, readers=["reader_a"])
+    serving.run(f"GRANT USAGE ON SCHEMA {SCHEMA} TO reader_a WITH GRANT OPTION")
+    serving.run("SET ROLE reader_a")
+    serving.run(f"GRANT USAGE ON SCHEMA {SCHEMA} TO reader_b")
+    serving.run("RESET ROLE")
+
+    with pytest.raises(ValueError, match="isn't a listed reader: reader_a to reader_b"):
+        loads.run(DAILY, NEXT_RUN, readers=readers)
+
+
+def test_an_unlisted_reader_loses_access_beside_one_that_passed_its_right_on(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """A role that passed its right on stops the run, but not before the other roles no longer
+    listed have lost theirs."""
+    loads.write_output(DAILY, written_daily_rows(), WRITTEN)
+    loads.run(DAILY, FIRST_RUN, readers=["reader_a", "reader_b"])
+    serving.run(f"GRANT SELECT ON {SCHEMA}.{DAILY.table} TO reader_a WITH GRANT OPTION")
+    serving.run("SET ROLE reader_a")
+    serving.run(f"GRANT SELECT ON {SCHEMA}.{DAILY.table} TO {LOGIN}")
+    serving.run("RESET ROLE")
+
+    with pytest.raises(ValueError, match="isn't a listed reader: reader_a to load_test"):
+        loads.run(DAILY, NEXT_RUN, readers=[])
+
+    assert can_read(serving, "reader_b", DAILY.table) == (False, False)
+
+
+def test_a_login_that_cannot_be_signed_fails_in_the_connect_step(
+    loads: Loads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run record names the connect step, not a later one, when signing the token fails."""
+
+    def refuse(host: str, port: int, user: str) -> str:
+        raise RuntimeError("cannot sign")
+
+    monkeypatch.setattr(extract, "login_token", refuse)
+    with pytest.raises(RuntimeError, match="cannot sign"):
+        loads.run(DAILY, FIRST_RUN)
+
+    assert loads.records[-1]["phase"] == "connect"

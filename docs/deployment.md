@@ -18,7 +18,7 @@ ruff, ruff format, mypy and the YAML check, as CI's `quality` job does. The hook
 repository yet, it says so instead: run `git init`, then `.venv/bin/pre-commit install`. When a
 hook rewrites a file (ruff format wraps a long line, for example), the commit stops; `git add`
 the file and commit again. If it is a file the YAML check covers, run `make record-yaml` before
-that `git add`. The YAML check runs on every commit, so "Executable `python` not found" means
+that `git add`. The YAML check runs on every `git commit`, so "Executable `python` not found" means
 `.venv` isn't active.
 
 ### The YAML check
@@ -47,6 +47,13 @@ from its StructType, and five changes to the columns of a loaded output (see the
   output has in `prod`. Remove Git's conflict lines, then run `make record-yaml`. In a merge,
   `git checkout --theirs revisions/yaml-check.json` keeps `main`'s side; in a rebase it is
   `--ours`. Git runs no hook in a rebase, so record before `git rebase --continue`.
+  After committing a merge you recorded in, run `python -m scripts.yaml_check` again, and if it refuses, record and
+  commit once more: until the merge is committed, the recording can't yet see all of `main`'s changes.
+- **After `git revert`, or a merge Git completes without conflicts,** Git has run no hook either. Run
+  `python -m scripts.yaml_check` yourself, or the pull request's `quality` check is the first to tell you.
+  If you reverted a pull request that added a column to a loaded output, run `git fetch`, then `make record-yaml`,
+  and commit the record: dates loaded in between still hold that column, so it has to stay recorded, as removed.
+  Without the fetch, the recording compares with an older `main` and finds nothing to change.
 - **To commit only part of your work,** stash the rest before you record (`git add` the part, then
   `git stash -k -u`). `make record-yaml` records the files as they are on disk, unstaged edits and
   new files included, while the check looks at what is being committed.
@@ -66,27 +73,38 @@ AWS.
 
 ## Deployment Setup
 
-CI/CD runs from `.github/workflows/ci.yml`. Every push and pull request to the default
-branch runs the quality gates, a credential-free `terraform validate`, and a read-only
-`terraform plan` (posted as a comment on the PR). A push to the default branch additionally
-runs `terraform apply` — gated behind the **`prod` GitHub Environment** — and
-then uploads the shared code zip (`lib/kpi_lakehouse.zip`) and each job script to S3. Before the plan, CI also
-builds the extract Lambda's zip with `scripts/build_lambda.sh`; `terraform apply` then uploads that zip to the scripts
-bucket and updates the Lambda. Only the `plan`, `apply`, and `deploy` jobs assume an AWS role, each a different
-least-privilege identity.
+CI/CD runs from `.github/workflows/ci.yml`; its header describes every job. No change reaches `prod` before it has
+run in `dev`:
 
-**One-time setup (admin), before the first push:** every push runs `ci.yml`, and its
-`plan`, `apply` and `deploy` jobs fail until this setup is complete.
+- **On a pull request into `main`:** `quality` (the pre-commit hooks, ruff, mypy and the tests) and `terraform` (format
+  and validation) run without AWS. `plan` then posts a read-only plan of `prod` as a comment. Last, `dev-run` applies the
+  Terraform to `dev`, uploads the code zip and the job, extract and load scripts, and runs every job once on its reviewed
+  input rows. It starts the load of each output that has a `destination` as soon as that output's job has succeeded, and
+  posts one table with every result. It is skipped, and passes, when the pull request changes only files nothing in `dev`
+  uses, such as documents.
+- **On the merge:** `tree-check` makes sure `main` holds exactly the files whose `dev-run` passed. Then `prod` waits for
+  your approval in the `prod` GitHub Environment, plans, applies, uploads the code and activates the cost allocation tags.
+
+`make plan ENV=dev` shows a plan from your machine. For `ENV=prod`, first set `TF_VAR_alert_email` and
+`TF_VAR_cost_alert_email` to the values of the repository secrets `ALERT_EMAIL` and `COST_ALERT_EMAIL`, each a JSON
+list; Terraform asks for them otherwise. `python -m scripts.dev_run --dry-run` shows each job's and
+each load's run arguments without calling AWS.
+
+The loads stand in three places: the YAML files, `main.tf` between its `AMEND:LOADS` markers, and the entry scripts in
+`loads/`. When a load, its server or any of a server's settings differs between them, a test in `quality` fails and shows
+the difference; `dev-run` compares the loads with what Terraform applied once more, and starts nothing when they differ.
+Bring them in line, run `make record-yaml`, commit and push.
+
+**One-time setup (admin), before the first push:** the jobs that assume an AWS role fail until this setup is complete.
 
 Follow every step of "One-time setup" in `infra/terraform/bootstrap/README.md`, in order.
 It is the only complete version of these instructions; it covers:
 
 - creating the GitHub repository and connecting this project to it, without pushing;
 - making sure the Terraform state bucket exists;
-- applying the bootstrap Terraform root as an admin, which creates the GitHub OIDC
-  provider and the three CI/CD roles (if your AWS account already has a GitHub OIDC
-  provider, import it first, as its "Notes" section describes);
-- copying the three role ARNs into the repository's Actions secrets;
-- creating the `prod` GitHub Environment with a *Required reviewers* rule;
-- adding the `AWS_REGION` repository variable;
+- applying the bootstrap Terraform root as an admin, once per environment, which creates the GitHub OIDC
+  provider and each environment's three CI/CD roles (if your AWS account already has a GitHub OIDC
+  provider, import it first, as its "Notes" section describes), and writes the repository's CI settings: the `dev` and
+  `prod` Environments, the role ARNs, the region and `main`'s rules;
+- adding the repository secrets `ALERT_EMAIL` and `COST_ALERT_EMAIL`, the only settings made by hand;
 - the first push.

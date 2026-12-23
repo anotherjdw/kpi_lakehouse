@@ -5,12 +5,14 @@ of its contract and imports its StructType. A run loads every date folder of the
 since its last successful run into the table named after the contract's `physicalName`, in the
 schema `--DB_SCHEMA`, with exactly the contract's columns:
 
-    connect    sign a login token from the job's role (`runtime/extract.py`'s)
+    connect    sign a login token from the job's role (`runtime/extract.py`'s), so a login
+               that can't be signed fails here; each later step that connects signs its own
     prepare    read the schema's keep list and check it holds the load's own table; then, in
                one transaction under the schema's lock: create the schema if it is missing,
                check the load's login owns it, and take `SELECT` and `USAGE` away from every
-               role no longer listed; then check every reader role exists, and drop the
-               load's own staging and new tables an earlier run left
+               role no longer listed; then check that no unlisted role is left with a right
+               another role passed on, and that every reader role exists, and drop the load's
+               own staging and new tables an earlier run left
     compare    work out the code of the contract's column list and read the table's comment;
                the run rebuilds when the table is missing, its comment differs, or there is no
                watermark file
@@ -527,6 +529,35 @@ def schema_readers_sql(schema: str) -> str:
     """
 
 
+def passed_on_sql(schema: str, table: str) -> str:
+    """Build the query that lists the reading rights one role passed on to another.
+
+    Only an admin can start this, by giving a reader its right `WITH GRANT OPTION`; the load
+    never does. The load owns the schema and the table, so a right it gave names it as grantor.
+
+    Args:
+        schema: The schema.
+        table: The table; one that doesn't exist yet has no rights.
+
+    Returns:
+        The SELECT statement, giving the role that passed the right on and the role it went to.
+    """
+    return f"""
+        SELECT DISTINCT pg_get_userbyid(acl.grantor),
+               CASE WHEN acl.grantee = 0 THEN {literal(PUBLIC)}
+                    ELSE pg_get_userbyid(acl.grantee) END
+        FROM (
+            SELECT relacl AS rights, relowner AS owner
+            FROM pg_class WHERE oid = {regclass(schema, table)}
+            UNION ALL
+            SELECT nspacl, nspowner FROM pg_namespace WHERE nspname = {literal(schema)}
+        ) AS object, aclexplode(object.rights) AS acl
+        WHERE acl.privilege_type IN ('SELECT', 'USAGE')
+          AND acl.grantor <> object.owner
+        ORDER BY 1, 2
+    """
+
+
 def schema_tables_sql(schema: str) -> str:
     """Build the query that lists a schema's tables with their comments.
 
@@ -674,9 +705,10 @@ def dataset_exists(spark: SparkSession, input_path: str) -> bool:
 def check_dataset(input_path: str, found: bool, table_found: bool, table: str) -> None:
     """Refuse a run whose dataset folder is missing while its table exists.
 
-    A dataset no job has written yet gets an empty table. But a table that exists has been
-    loaded from the folder, so a missing folder means `--INPUT_PATH` is wrong, and a rebuild
-    would replace the table with an empty one and drop its views.
+    A dataset no job has written yet gets an empty table. A missing folder behind a table that
+    exists means one of two things: `--INPUT_PATH` is wrong, and a rebuild would replace the
+    table with an empty one and drop its views; or an earlier load created the table empty, and
+    no run of the ETL job has written the dataset since.
 
     Args:
         input_path: The dataset's folder, `--INPUT_PATH`.
@@ -689,8 +721,10 @@ def check_dataset(input_path: str, found: bool, table_found: bool, table: str) -
     """
     if table_found and not found:
         raise ValueError(
-            f"The dataset folder {input_path} doesn't exist, but the table {table} does, so "
-            "--INPUT_PATH is wrong; the run stops before changing the table."
+            f"The dataset folder {input_path} doesn't exist, but the table {table} does. Either "
+            "--INPUT_PATH is wrong, or an earlier load created the table before the ETL job had "
+            "written the dataset; then run the ETL job first. The run stops before changing the "
+            "table."
         )
 
 
@@ -1099,6 +1133,38 @@ def check_schema_owner(schema: str, owner: str | None, login: str | None) -> Non
         )
 
 
+def check_passed_on(
+    passed_on: list[tuple[str | None, ...]], readers: list[str], schema: str
+) -> None:
+    """Refuse a reading right passed on from or to a role that isn't a listed reader.
+
+    A load can take away only the rights it gave itself, so it can't make these match the
+    readers list.
+
+    Args:
+        passed_on: The rights passed on, from `passed_on_sql`.
+        readers: The reader roles, from `--READERS`.
+        schema: The schema, to name in the error.
+
+    Raises:
+        ValueError: Naming who passed a right on to whom.
+    """
+    unlisted = [
+        f"{giver} to {taker}"
+        for giver, taker in passed_on
+        if giver not in readers or taker not in readers
+    ]
+    if unlisted:
+        raise ValueError(
+            f"A right to read the schema {schema} or this load's table was passed on from one "
+            f"role to another, and one of the two isn't a listed reader: {', '.join(unlisted)}. "
+            "The load can't take that right away, so the readers list doesn't hold. Revoke it, "
+            "with CASCADE, from the role the load itself gave it to, the first that passed it "
+            "on, as the load's login or an admin; the next run gives every listed reader its "
+            "rights again."
+        )
+
+
 def prepare(connection: Any, schema: str, load: Load, readers: list[str]) -> None:
     """Create the schema if it is missing, check it, take away unlisted readers' rights.
 
@@ -1107,8 +1173,9 @@ def prepare(connection: Any, schema: str, load: Load, readers: list[str]) -> Non
     check the load's login owns it, and take `SELECT` on the table and `USAGE` on the schema
     away from every role no longer listed. That commits before anything else is checked, so a
     run that fails later, on a reader role that doesn't exist yet included, still takes them
-    away. Then check every reader role exists, and drop the load's own staging and new tables
-    an earlier run left.
+    away. Then check that no unlisted role is left with a right another role passed on, and
+    that every reader role exists, and drop the load's own staging and new tables an earlier
+    run left.
 
     Args:
         connection: The JDBC connection.
@@ -1117,9 +1184,10 @@ def prepare(connection: Any, schema: str, load: Load, readers: list[str]) -> Non
         readers: The reader roles, from `--READERS`.
 
     Raises:
-        ValueError: If another role owns the schema, when nothing has changed; or if a reader
-            role doesn't exist in the database, naming each, when only the schema and the
-            rights taken away have changed and nothing has been loaded.
+        ValueError: If another role owns the schema, when nothing has changed; or if a right
+            was passed on from or to an unlisted role, or a reader role doesn't exist in the
+            database, naming each, when only the schema and the rights taken away have changed
+            and nothing has been loaded.
     """
     with transaction(connection):
         execute(connection, grants_lock_sql(schema))
@@ -1127,6 +1195,7 @@ def prepare(connection: Any, schema: str, load: Load, readers: list[str]) -> Non
         owner, login = query(connection, schema_owner_sql(schema))[0]
         check_schema_owner(schema, owner, login)
         revoke_unlisted(connection, schema, load.table, readers)
+    check_passed_on(query(connection, passed_on_sql(schema, load.table)), readers, schema)
     if readers:
         found = {row[0] for row in query(connection, missing_roles_sql(readers))}
         missing = [role for role in readers if role not in found]
@@ -1146,7 +1215,8 @@ def revoke_unlisted(connection: Any, schema: str, table: str, readers: list[str]
     `PUBLIC`, every role, loses both too if an admin granted it either; the owner, the load's
     own login, is left alone. A table that doesn't exist yet has no rights to take. The
     schema's rights are changed under `grants_lock_sql`, held until the caller's transaction
-    ends.
+    ends. A role that passed a right on is left out: Postgres refuses that REVOKE, which would
+    undo the others with it. The prepare step then fails the run, naming it (`check_passed_on`).
 
     Args:
         connection: The JDBC connection, inside the caller's transaction.
@@ -1154,14 +1224,16 @@ def revoke_unlisted(connection: Any, schema: str, table: str, readers: list[str]
         table: The load's table.
         readers: The reader roles, from `--READERS`.
     """
+    givers = {row[0] for row in query(connection, passed_on_sql(schema, table))}
+    left_alone = {*readers, *givers}
     if table_exists(connection, schema, table):
         target = qualified(schema, table)
         holding = {row[0] for row in query(connection, table_readers_sql(schema, table))}
-        for role in sorted(name for name in holding if name and name not in readers):
+        for role in sorted(name for name in holding if name and name not in left_alone):
             execute(connection, f"REVOKE SELECT ON {target} FROM {grantee(role)}")
     execute(connection, grants_lock_sql(schema))
     holding = {row[0] for row in query(connection, schema_readers_sql(schema))}
-    for role in sorted(name for name in holding if name and name not in readers):
+    for role in sorted(name for name in holding if name and name not in left_alone):
         execute(connection, f"REVOKE USAGE ON SCHEMA {ident(schema)} FROM {grantee(role)}")
 
 
@@ -1406,9 +1478,9 @@ def run(load: Load) -> None:
     Raises:
         ValueError: If `--READERS` names no role and isn't `none`, before the run record
             opens; or, inside it, if the keep list is missing, unreadable or leaves out the
-            load's own table, another role owns the schema, a reader role doesn't exist, the
-            dataset folder is missing while the table exists, or folders can't be turned into
-            the contract's columns.
+            load's own table, another role owns the schema, a right was passed on from or to
+            an unlisted role, a reader role doesn't exist, the dataset folder is missing while
+            the table exists, or folders can't be turned into the contract's columns.
     """
     args = parse_arguments()
     readers = names(args.READERS)
@@ -1421,6 +1493,9 @@ def run(load: Load) -> None:
         try:
             with phase(record, "connect"):
                 spark = spark_session()
+                # Signed only so that a login that can't be signed fails in this step: each later
+                # step that connects signs its own, since a token is valid for 15 minutes.
+                connection_options(args)
             with phase(record, "prepare"):
                 keep = read_keep(spark, args.KEEP_TABLES_PATH)
                 check_keep(load, keep, args.KEEP_TABLES_PATH)

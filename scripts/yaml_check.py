@@ -16,7 +16,8 @@ into `revisions/yaml-check.json`, which is committed with them. The check then r
 2. one of five changes to the columns of a loaded output (a contract with a `destination`) that
    the load can't apply to the dates already in the lake, or to its table's primary key;
 3. a contract whose columns differ from its StructType in `schema_definitions.py`;
-4. a YAML file or a generated file changed, added or removed since the last recording.
+4. a YAML file or a generated file changed, added or removed since the last recording, or a
+   recording that no longer holds every column a loaded output had, as after a revert.
 
 Passing means: both sides were recorded together and neither has changed since. It can't tell
 whether a function does what its description says; the tests compare each function with the
@@ -30,10 +31,10 @@ takes the recording back too.
 """
 
 import hashlib
-import importlib.util
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -429,6 +430,9 @@ def breaking_changes(path: str, old: Mapping[str, str], new: list[Column]) -> li
 def struct_types(path: Path) -> dict[str, StructType]:
     """Load the StructTypes of `schema_definitions.py` by running the file on its own.
 
+    It runs the source itself: an import could take Python's compiled copy instead, which misses
+    an edit of the same length made within the second.
+
     Args:
         path: The module's file.
 
@@ -438,16 +442,13 @@ def struct_types(path: Path) -> dict[str, StructType]:
     Raises:
         UnreadableError: If the module is missing or doesn't run.
     """
-    spec = importlib.util.spec_from_file_location("yaml_check_schema_definitions", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
     try:
-        spec.loader.exec_module(module)
+        module = runpy.run_path(str(path))
     except Exception as exc:
         raise UnreadableError(f"it doesn't run: {exc}") from exc
     return {
         name.removesuffix("_schema"): value
-        for name, value in vars(module).items()
+        for name, value in module.items()
         if isinstance(value, StructType)
     }
 
@@ -651,6 +652,31 @@ def unrecorded_changes(now: Mapping[str, str], recorded: Mapping[str, str], gone
     return lines
 
 
+def outdated_columns(now: Snapshot, recorded: Snapshot) -> list[str]:
+    """Name every loaded output whose recorded columns are wrong though its contract is recorded.
+
+    A revert of a merged change takes the recording back with the contract, so their fingerprints
+    agree, but the dates loaded in between still hold a column the recording has forgotten.
+
+    Args:
+        now: The files as they are, with the columns `examine` worked out from main's too.
+        recorded: The last recording.
+
+    Returns:
+        One line per output; a contract that changed is left to `unrecorded_changes`.
+    """
+    lines = []
+    for name, columns in sorted(now.loaded_columns.items()):
+        path = f"{PACKAGE}/contracts/{name}{CONTRACT_SUFFIX}"
+        same_contract = now.files.get(path) == recorded.files.get(path)
+        if same_contract and columns != recorded.loaded_columns.get(name):
+            lines.append(
+                f"{RECORD} (its columns of {name}: out of date, as after a revert; run git fetch "
+                "before recording)"
+            )
+    return lines
+
+
 def examine(root: Path, files: list[str], recorded: Snapshot | None) -> tuple[Snapshot, Findings]:
     """Read every file the check covers, and find what is wrong with them.
 
@@ -799,6 +825,7 @@ def check(root: Path) -> int:
     else:
         gone = "recorded, but not in the commit: deleted, or not added to Git"
         findings.unrecorded += unrecorded_changes(now.files, recorded.files, gone)
+        findings.unrecorded += outdated_columns(now, recorded)
     text = report(findings)
     print(f"YAML check: refused.\n\n{text}" if text else "YAML check: passed.")
     return 1 if text else 0
@@ -827,7 +854,7 @@ def record(root: Path) -> int:
         print(f"Not recorded.\n\n{text}")
         return 1
     old = recorded or Snapshot()
-    changes = unrecorded_changes(now.files, old.files, "deleted")
+    changes = unrecorded_changes(now.files, old.files, "deleted") + outdated_columns(now, old)
     write_record(root / RECORD, now)
     if recorded is None:
         print(f"Recorded {len(changes)} files for the first time.")

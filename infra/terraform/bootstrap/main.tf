@@ -81,6 +81,13 @@ locals {
     ]
   ])))
   has_extracts = length(local.extract_db_users) > 0
+  other_extract_db_users = sort(distinct(flatten([
+    for name, server in local.source_servers : [
+      # An unfinished entry of another environment is that environment's plan to refuse.
+      for environment, entry in server.environments : compact([try(entry.user, null)])
+      if environment != var.environment
+    ]
+  ])))
 
   # The database users this environment's loads log in as: every `user` under this environment
   # in destination_servers.yaml, read beside source_servers.yaml when an admin applies this
@@ -89,9 +96,10 @@ locals {
   # the extract role could log in as a writer: the boundary's precondition refuses a user named
   # in both files.
   # The boundary's database logins name each user with a wildcard for the cluster, so no
-  # environment may name a load login another environment names either, and every user must be
-  # a plain database user name, with no IAM wildcard in it: the boundary's preconditions refuse
-  # anything else before IAM changes. A file this reading can't take, whatever its shape, reads
+  # environment may name a load login another environment names either, nor give its loads a
+  # login another environment's extracts use, and every user must be a plain database user
+  # name, with no IAM wildcard in it: the boundary's preconditions refuse anything else before
+  # IAM changes. A file this reading can't take, whatever its shape, reads
   # as no users here, and the precondition refuses it too.
   destination_servers_file = "${path.module}/../../../src/kpi_lakehouse/destination_servers.yaml"
   destination_servers_doc = try(yamldecode(
@@ -120,6 +128,8 @@ locals {
   borrowed_db_users = sort(setintersection(
     concat(local.extract_db_users, local.load_db_users), local.other_load_db_users
   ))
+  # The other direction, which only this environment's plan sees when it is planned alone.
+  exposed_db_users = sort(setintersection(local.load_db_users, local.other_extract_db_users))
 
   # The schemas' keep lists, which the main stack's Terraform writes into the scripts bucket
   # (modules/load): the tables of every load into each schema.
@@ -941,7 +951,8 @@ data "aws_iam_policy_document" "scripts_permissions" {
 
   # The dev run (scripts/dev_run.py, CI's dev-run job): it replaces each job's seed with
   # aws s3 sync --delete, stops runs an earlier, cancelled dev run left going, then starts
-  # every job and waits for its run. dev only: prod's scripts role uploads code and nothing else.
+  # every job and waits for its run. dev only: in prod, the scripts role starts only the
+  # extracts' runs (below).
   dynamic "statement" {
     for_each = local.is_prod ? [] : [1]
     content {
@@ -1547,6 +1558,11 @@ resource "aws_iam_policy" "boundary" {
     }
 
     precondition {
+      condition     = length(local.exposed_db_users) == 0
+      error_message = "${join(", ", local.exposed_db_users)} is the login of ${var.environment}'s loads in destination_servers.yaml, and another environment's extracts log in as it in source_servers.yaml. The boundary lets a role log in as its users on any cluster, so that environment could write ${var.environment}'s tables: the two need different logins. Change the file that names the wrong one, then plan again."
+    }
+
+    precondition {
       condition     = length(local.shared_db_users) == 0
       error_message = "${join(", ", local.shared_db_users)} is named in both source_servers.yaml and destination_servers.yaml for ${var.environment}. A load's login may write, so no extract may log in as it: give the loads their own login (load_${var.environment}), then plan again."
     }
@@ -1581,7 +1597,7 @@ resource "aws_iam_role_policy" "deploy" {
 
 # Sessions of up to six hours, GitHub's limit for a job: the manual extract workflow
 # (.github/workflows/extract.yml) asks for that long, to read an extract run's state until it
-# ends. CI's other steps ask for nothing and get the default hour.
+# ends. CI's dev run asks for two hours; prod's upload asks for nothing and gets the default hour.
 resource "aws_iam_role" "scripts" {
   name                 = "${local.name_prefix}-cicd-scripts"
   assume_role_policy   = data.aws_iam_policy_document.scripts_trust.json

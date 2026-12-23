@@ -10,7 +10,8 @@
 This Terraform root provisions, per environment (`dev` and `prod`), three IAM roles GitHub
 Actions assumes via OIDC (no long-lived AWS keys are ever stored in the repo): a read-only
 `plan` role, a `deploy` role scoped to the environment's GitHub Environment, and a `scripts`
-role that only uploads to the scripts bucket. It also creates the environment's permissions
+role that uploads to the scripts bucket, starts an extract's run for the manual extract
+workflow and, in `dev`, replaces the dev run's seed and starts and stops the jobs. It also creates the environment's permissions
 boundary, which every role of the main stack carries, so it must be applied before the main
 stack. In `prod` only, it also creates the account's GitHub OIDC provider and the CloudTrail
 trail used in alerting and observability; `dev` reads the provider `prod` created. With
@@ -105,7 +106,7 @@ created by the stack it applies.
    | Setting | Written by | Holds |
    | --- | --- | --- |
    | GitHub Environment `prod` | `prod`'s apply | your required review (`prod_reviewer`); only `main` may use it |
-   | GitHub Environment `dev` | `dev`'s apply | only pull-request runs may use it |
+   | GitHub Environment `dev` | `dev`'s apply | pull-request runs, and runs on `main` (the manual extract workflow), may use it |
    | Environment secrets `AWS_DEPLOY_ROLE_ARN`, `AWS_SCRIPTS_ROLE_ARN` | each environment's apply | that environment's roles |
    | Repository secret `AWS_PLAN_ROLE_ARN` | `prod`'s apply | `prod`'s read-only plan role, for the pull request's plan |
    | Repository variable `AWS_REGION` | `prod`'s apply | `aws_region`, the region CI assumes its roles in |
@@ -138,7 +139,8 @@ shows the user being added to the boundary.
 The same holds for a new database user in `src/kpi_lakehouse/destination_servers.yaml`, the
 login the loads of an environment write with: apply the environment before its loads run. The
 plan stops, before any IAM changes, when one user is named in both files for an environment,
-since a load's login writes and no extract may log in as it.
+since a load's login writes and no extract may log in as it, and when an environment's loads
+share a login with another environment's extracts or loads.
 
 ## Notes
 

@@ -5,8 +5,10 @@ source. Each test changes files as a person would, then runs the check or the re
 """
 
 import json
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +20,9 @@ FUNCTIONS = PACKAGE / "jobs/daily_sales/daily_sales_transformations.py"
 CONTRACT = PACKAGE / "contracts/daily_sales_data_contract.yaml"
 SOURCE_CONTRACT = PACKAGE / "contracts/orders_raw_data_contract.yaml"
 SETTINGS = PACKAGE / "finops_settings.yaml"
+SOURCE_SERVERS = PACKAGE / "source_servers.yaml"
+DESTINATION_SERVERS = PACKAGE / "destination_servers.yaml"
+ENTRY_SCRIPT = PACKAGE / "jobs/daily_sales/daily_sales.py"
 SCHEMA_MODULE = Path(yaml_check.SCHEMA_MODULE)
 MAIN_TF = Path(yaml_check.TERRAFORM_MAIN)
 RECORD = Path(yaml_check.RECORD)
@@ -73,8 +78,15 @@ schema:
         required: true
         logicalTypeOptions:
           pattern: "^ORD-[0-9]+$"
+      - name: placed_at
+        physicalType: timestamp
+        required: true
+        logicalTypeOptions:
+          timezone: true
 """,
     SETTINGS: "monthly_budget_usd: 25\n",
+    SOURCE_SERVERS: "servers: {shop: {timeout_minutes: 60}}\n",
+    DESTINATION_SERVERS: "servers: {serving: {timeout_minutes: 60}}\n",
     SCHEMA_MODULE: """\
 from pyspark.sql.types import (
     DateType,
@@ -84,6 +96,7 @@ from pyspark.sql.types import (
     StringType,
     StructField,
     StructType,
+    TimestampType,
 )
 
 daily_sales_schema = StructType(
@@ -105,6 +118,7 @@ orders_raw_schema = StructType(
         StructField(
             "order_id", StringType(), nullable=False, metadata={"pattern": "^ORD-[0-9]+$"}
         ),
+        StructField("placed_at", TimestampType(), nullable=False, metadata={"timezone": True}),
     ]
 )
 """,
@@ -117,6 +131,7 @@ module "glue" {
 }
 """,
     FUNCTIONS: "def sum_sales(orders):\n    return orders\n",
+    ENTRY_SCRIPT: "ENTRY = 1\n",
     PACKAGE / "loads/daily_sales.py": "LOAD = 1\n",
     PACKAGE / "runtime/load.py": "RUNTIME = 1\n",
     Path("tests/fixtures/daily_sales/inputs.py"): "ORDERS_ROWS = []\n",
@@ -176,7 +191,10 @@ def test_a_project_never_recorded_is_refused(
         (SPEC, "One row per day.", "One row per day and channel."),
         (CONTRACT, "id: daily_sales", "id: daily_sales\ndescription: Sales."),
         (SETTINGS, "25", "30"),
+        (SOURCE_SERVERS, "60", "90"),
+        (DESTINATION_SERVERS, "60", "90"),
         (FUNCTIONS, "return orders", "return orders.distinct()"),
+        (ENTRY_SCRIPT, "1", "2"),
         (PACKAGE / "loads/daily_sales.py", "1", "2"),
         (Path("tests/fixtures/daily_sales/inputs.py"), "[]", "[1]"),
         (Path("tests/fixtures/daily_sales/expected.py"), "[]", "[1]"),
@@ -294,6 +312,7 @@ def test_the_command_checks_and_records_only_with_its_option(
         ("daily_sales_schema", "sales_schema", "daily_sales: by its contract, it has no Struct"),
         ('metadata={"minimum": "0"}', 'metadata={"minimum": "1"}', "gmv_eur has the rules"),
         ('"enum": ["web", "app"]', '"enum": ["web"]', "channel has the rules"),
+        ('metadata={"timezone": True}', "metadata={}", "placed_at has the rules"),
         ("orders_raw_schema", "orders_schema", "orders_raw: by its contract, it has no StructType"),
         ("orders_raw_schema", "orders_schema", "orders: a StructType without a contract"),
     ],
@@ -308,6 +327,20 @@ def test_a_contract_that_differs_from_its_struct_type_is_refused(
     replace(project, SCHEMA_MODULE, old, new)
     assert difference in refused(project, capsys)
     assert yaml_check.record(project) == 1
+
+
+def test_the_check_reads_the_struct_types_source_not_a_compiled_copy(
+    project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An edit of the same length, in a file with the same time, is what a compiled copy misses."""
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    module = project / SCHEMA_MODULE
+    assert yaml_check.check(project) == 0
+    before = module.stat()
+    replace(project, SCHEMA_MODULE, 'metadata={"minimum": "0"}', 'metadata={"minimum": "1"}')
+    os.utime(module, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert "gmv_eur has the rules" in refused(project, capsys)
+    assert not (module.parent / "__pycache__").exists()
 
 
 def test_only_a_contract_in_use_needs_a_struct_type(
@@ -549,6 +582,8 @@ def test_undoing_a_recorded_change_is_refused(
 
 # --- The columns main recorded -------------------------------------------------------------
 
+NOTE = "      - name: note\n        physicalType: string\n        required: false\n"
+NOTE_FIELD = '        StructField("note", StringType(), nullable=True),\n'
 REQUIRED = "physicalType: decimal(12,2)\n        required: "
 FIELD = '"gmv_eur", DecimalType(12, 2), nullable='
 
@@ -584,6 +619,71 @@ def test_a_revert_of_a_merged_change_is_refused_although_the_record_goes_back_to
     revert_last_commit(merged)
     assert "column gmv_eur was optional and is now required" in refused(merged, capsys)
     assert yaml_check.record(merged) == 1
+
+
+@pytest.fixture
+def added(project: Path) -> Path:
+    """The project on a branch, after main took a change that added the text column note."""
+    commit(project, "First recording")
+    change_column(project, (UNITS, UNITS + NOTE), (UNITS_FIELD, UNITS_FIELD + NOTE_FIELD))
+    assert yaml_check.record(project) == 0
+    commit(project, "Add note")
+    git(project, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(project, "switch", "-c", "change")
+    return project
+
+
+def test_a_revert_of_an_added_column_is_refused_until_the_column_is_recorded_as_removed(
+    added: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    revert_last_commit(added)
+    output = refused(added, capsys)
+    assert f"- {RECORD} (its columns of daily_sales: out of date, as after a revert;" in output
+    assert "run git fetch before recording" in output
+
+    assert yaml_check.record(added) == 0
+    assert "its columns of daily_sales" in capsys.readouterr().out
+    columns = json.loads((added / RECORD).read_text(encoding="utf-8"))["loaded_columns"]
+    assert columns["daily_sales"]["note"] == "string removed"
+    assert yaml_check.check(added) == 0
+
+    text, field = NOTE.replace("string", "int"), NOTE_FIELD.replace("String", "Integer")
+    change_column(added, (UNITS, UNITS + text), (UNITS_FIELD, UNITS_FIELD + field))
+    assert "column note changes from string to int" in refused(added, capsys)
+    assert yaml_check.record(added) == 1
+
+
+def test_a_revert_that_takes_a_columns_wider_type_back_is_refused_until_it_is_recorded(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """units is dropped as int, comes back as bigint, and that is reverted: the dates in between
+    hold bigint values, so the record must not go back to int."""
+    change_column(project, (UNITS, ""), (UNITS_FIELD, ""))
+    assert yaml_check.record(project) == 0
+    commit(project, "Drop units")
+    after = ("      - name: gmv_eur\n", '        StructField("gmv_eur"')
+    text, field = UNITS.replace("int", "bigint"), UNITS_FIELD.replace("Integer", "Long")
+    change_column(project, (after[0], text + after[0]), (after[1], field + after[1]))
+    assert yaml_check.record(project) == 0
+    commit(project, "Bring units back as bigint")
+    git(project, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    revert_last_commit(project)
+    assert "its columns of daily_sales: out of date" in refused(project, capsys)
+    assert yaml_check.record(project) == 0
+    columns = json.loads((project / RECORD).read_text(encoding="utf-8"))["loaded_columns"]
+    assert columns["daily_sales"]["units"] == "bigint removed"
+    assert yaml_check.check(project) == 0
+
+
+def test_ci_refuses_the_merge_of_such_a_revert(
+    added: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git(added, "update-ref", "-d", "refs/remotes/origin/main")
+    revert_last_commit(added)
+    commit(added, "Revert, as the merge commit GitHub checks out")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert "its columns of daily_sales: out of date" in refused(added, capsys)
 
 
 def test_ci_compares_with_the_commit_the_pull_request_merges_into(

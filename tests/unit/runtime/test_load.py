@@ -39,6 +39,7 @@ from kpi_lakehouse.runtime.load import (
     Load,
     check_dataset,
     check_keep,
+    check_passed_on,
     check_schema_owner,
     column_code,
     constraints_sql,
@@ -433,10 +434,13 @@ def fake_database(
     monkeypatch: pytest.MonkeyPatch, holding: dict[str, list[tuple[str | None, ...]]]
 ) -> list[str]:
     """Replace the load's SQL calls with ones that record each statement and answer queries:
-    whether the table exists, and who holds its `SELECT` or the schema's `USAGE`."""
+    whether the table exists, who holds its `SELECT` or the schema's `USAGE`, and who passed
+    such a right on; nobody did, unless `holding` says so."""
     statements: list[str] = []
 
     def query(connection: Any, sql: str) -> list[tuple[str | None, ...]]:
+        if "acl.grantor" in sql:
+            return holding.get("passed on", [])
         kind = "exists" if "IS NOT NULL" in sql else "schema" if "pg_namespace" in sql else "table"
         statements.append("query " + kind)
         return holding[kind]
@@ -496,6 +500,15 @@ def test_revoke_unlisted_leaves_a_missing_table_alone(monkeypatch: pytest.Monkey
         "query schema",
         'REVOKE USAGE ON SCHEMA "serving_dev" FROM "old_reader"',
     ]
+
+
+def test_check_passed_on_names_each_right_an_unlisted_role_gave_or_got() -> None:
+    """A right one listed reader passed on to another changes nothing the list doesn't allow;
+    one passed on from or to any other role is refused, naming both."""
+    check_passed_on([("reader_a", "reader_b")], ["reader_a", "reader_b"], "serving_dev")
+    for readers in (["reader_a"], ["reader_b"], []):
+        with pytest.raises(ValueError, match="isn't a listed reader: reader_a to reader_b"):
+            check_passed_on([("reader_a", "reader_b")], readers, "serving_dev")
 
 
 def test_check_schema_owner_refuses_a_schema_another_role_owns() -> None:
@@ -588,10 +601,15 @@ def test_named_dates_names_the_first_few_and_counts_them() -> None:
 
 def test_check_dataset_refuses_a_missing_folder_only_when_the_table_exists() -> None:
     """A dataset no job has written yet gets an empty table; a missing folder behind a table
-    that exists means a wrong path, which a rebuild would turn into an empty table."""
+    that exists means a wrong path, which a rebuild would turn into an empty table, or an ETL
+    job that hasn't run since the table was created. The error names both."""
     check_dataset("s3://processed/daily/", found=False, table_found=False, table="s.daily")
     check_dataset("s3://processed/daily/", found=True, table_found=True, table="s.daily")
-    with pytest.raises(ValueError, match="s3://processed/daily/ doesn't exist, but the table"):
+    with pytest.raises(
+        ValueError,
+        match=r"s3://processed/daily/ doesn't exist, but the table s\.daily does\. Either "
+        "--INPUT_PATH is wrong, or an earlier load created the table before the ETL job",
+    ):
         check_dataset("s3://processed/daily/", found=False, table_found=True, table="s.daily")
 
 
@@ -744,10 +762,13 @@ def fake_prepare_database(
     monkeypatch: pytest.MonkeyPatch, owner: str, roles: list[str]
 ) -> list[str]:
     """Replace prepare's SQL calls: the schema's owner, the login `load_dev`, the roles that
-    exist, the table existing, no role holding any right."""
+    exist, the table existing, no role holding any right or passing one on."""
     statements: list[str] = []
 
     def query(connection: Any, sql: str) -> list[tuple[str | None, ...]]:
+        if "acl.grantor" in sql:
+            statements.append("query passed on")
+            return []
         if "pg_get_userbyid" in sql:
             statements.append("query owner")
             return [(owner, "load_dev")]
@@ -784,6 +805,7 @@ def test_prepare_creates_the_schema_and_takes_rights_away_under_the_lock_then_co
     ]
     commit = statements.index("commit")
     assert statements.index("query exists") < commit < statements.index("query roles")
+    assert "query passed on" in statements[commit:]
     assert statements[-2:] == [
         'DROP TABLE IF EXISTS "serving_dev"."daily__staging"',
         'DROP TABLE IF EXISTS "serving_dev"."daily__new"',
