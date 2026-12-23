@@ -423,10 +423,12 @@ def read_rows(
     return rows
 
 
-def _file(spark: SparkSession, path: str) -> tuple[Any, Any]:
+def hadoop_file(spark: SparkSession, path: str) -> tuple[Any, Any]:
     """Return the Hadoop file system and path for a location: S3 in Glue, a folder in tests.
 
     The same file system Spark reads and writes with, so it needs no other client or role.
+    The loads (`runtime/load.py`) list their datasets' folders and keep their watermark
+    files with it too.
 
     Args:
         spark: The active SparkSession, to reach the Hadoop configuration.
@@ -452,7 +454,7 @@ def read_watermark(spark: SparkSession, state_path: str) -> datetime | None:
     Returns:
         The watermark, or None when there is no file yet.
     """
-    file_system, path = _file(spark, state_path)
+    file_system, path = hadoop_file(spark, state_path)
     if not file_system.exists(path):
         return None
     jvm = spark._jvm
@@ -473,7 +475,7 @@ def save_watermark(spark: SparkSession, state_path: str, watermark: datetime) ->
         state_path: The watermark file, `--STATE_PATH`.
         watermark: The run's cut-off.
     """
-    file_system, path = _file(spark, state_path)
+    file_system, path = hadoop_file(spark, state_path)
     text = json.dumps({"watermark": format_time(watermark)}) + "\n"
     stream = file_system.create(path, True)
     try:
@@ -495,7 +497,7 @@ def list_data_files(spark: SparkSession, folder: str) -> list[str]:
     Returns:
         The files' paths, sorted; empty when the folder doesn't exist.
     """
-    file_system, path = _file(spark, folder)
+    file_system, path = hadoop_file(spark, folder)
     if not file_system.exists(path):
         return []
     return sorted(
@@ -513,7 +515,7 @@ def delete_files(spark: SparkSession, paths: list[str]) -> None:
         paths: The files' paths, from `list_data_files`.
     """
     for each in paths:
-        file_system, path = _file(spark, each)
+        file_system, path = hadoop_file(spark, each)
         file_system.delete(path, False)
 
 
