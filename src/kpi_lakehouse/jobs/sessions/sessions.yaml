@@ -10,7 +10,7 @@ job:
   description: Aggregate data source for session events.
   # The review of this job's test data: null until you review it, then the line that
   # `make review JOB=sessions` prints. No tool writes it.
-  review: "67b3da7b3980"
+  review: "2535d4e9622a"
   glue:
     worker_type: G.1X
     number_of_workers: 2
@@ -67,7 +67,7 @@ job:
             required: false
           - name: first_mkt_channel
             type: string
-            required: false
+            required: true
           - name: customer_id
             type: string
             required: false

@@ -41,6 +41,7 @@ NOT_NULL_COLUMNS = [
     "anonymous_id",
     "event_type",
     "device_type",
+    "mkt_channel",
 ]
 
 

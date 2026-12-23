@@ -1,0 +1,19 @@
+{
+  "body": {
+    "join_customer_data": "02f6f0ff956e",
+    "rename_marketing_channel": "4503b390a33d"
+  },
+  "expected_rows": {
+    "create_converted_customer_flag": "8178660f300f",
+    "create_date_key": "980271181f94",
+    "join_customer_data": "578780c52da3",
+    "rename_marketing_channel": "3d3d2447cf56"
+  },
+  "input_rows": {
+    "dim_customer": "0c0f91b939c4",
+    "sessions": "19447afc6fc8"
+  },
+  "refactor_code": {
+    "tests/integration/test_fact_session_integration.py": "255b076ee7f7"
+  }
+}

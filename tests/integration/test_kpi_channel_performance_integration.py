@@ -35,6 +35,7 @@ OUTPUT_SCHEMA = schema_definitions.kpi_channel_performance_schema
 # The output contract's non-nullable columns.
 NOT_NULL_COLUMNS = [
     "date",
+    "mkt_channel",
     "sessions",
     "converted_sessions",
     "attributed_net_revenue_eur",

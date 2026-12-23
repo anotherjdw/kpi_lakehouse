@@ -1,0 +1,20 @@
+{
+  "body": {
+    "join_sessions_for_fallback_channel": "43271ed00439",
+    "keep_session_landing_row": "d139e9695ff5"
+  },
+  "expected_rows": {
+    "create_mkt_channel": "13c27e7feaf6",
+    "join_session_channel": "43f1f0775601",
+    "join_sessions_for_fallback_channel": "13ca5e252878",
+    "keep_session_landing_row": "8a9c5f61fdbc"
+  },
+  "input_rows": {
+    "dim_customer": "fc8d9e9f796e",
+    "dim_product": "c986181ff2c8",
+    "order_items": "be23183a84f0",
+    "orders": "d5e521fafba6",
+    "returns": "a28fdcc65837",
+    "sessions": "955f74d97f49"
+  }
+}

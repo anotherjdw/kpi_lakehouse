@@ -40,6 +40,7 @@ NOT_NULL_COLUMNS = [
     "last_event_type",
     "date_key",
     "converted_customer",
+    "mkt_channel",
 ]
 
 

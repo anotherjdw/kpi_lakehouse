@@ -303,7 +303,7 @@ FACT_SESSION_ROWS: list[Row] = [
         mkt_channel="email",
     ),
     # C7 (create_date_key): Rows on the dates of earlier cases give date_key such as 20261026; a
-    #   session with a null channel on a new date
+    #   direct-channel session on a new date gives 20261127
     Row(
         session_id="d1b2c3d4e5f60718293a4b5c6d7e8f93",
         event_date=date(2026, 11, 27),
@@ -315,7 +315,7 @@ FACT_SESSION_ROWS: list[Row] = [
         customer_version_id=None,
         date_key=20261127,
         converted_customer=False,
-        mkt_channel=None,
+        mkt_channel="direct",
     ),
     # C8 (create_conversion_rate): A row with sessions 0 (revenue only, null rate) exists in C5; a
     #   date with 3 sessions and 1 conversion gives 0.3333
@@ -374,7 +374,7 @@ FACT_SESSION_ROWS: list[Row] = [
         customer_version_id=None,
         date_key=20261030,
         converted_customer=False,
-        mkt_channel=None,
+        mkt_channel="direct",
     ),
     # C11 (dates): rows on two or more dates of the column the source is read by
     Row(

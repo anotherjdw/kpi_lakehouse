@@ -46,7 +46,7 @@ schema:
       - name: first_mkt_channel
         logicalType: string
         physicalType: string
-        required: false
+        required: true
         description: The first marketing channel from which the customer entered the website.
         classification: internal
         enum:

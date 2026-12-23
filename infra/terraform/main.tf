@@ -271,7 +271,7 @@ module "catalog" {
         { name = "referrer_domain", type = "string", nullable = true, comment = "Domain of the HTTP referrer. Null for direct visits and in-app navigation." },
         { name = "device_type", type = "string", nullable = false, comment = "desktop | mobile_web | ios_app | android_app." },
         { name = "country_code", type = "string", nullable = true, comment = "ISO 3166-1 alpha-2 country derived from the IP address." },
-        { name = "mkt_channel", type = "string", nullable = true, comment = "The marketing channel from which the customer entered the website." },
+        { name = "mkt_channel", type = "string", nullable = false, comment = "The marketing channel from which the customer entered the website." },
       ]
     }
     "preprocessed/sessions" = {
@@ -285,7 +285,7 @@ module "catalog" {
         { name = "session_id", type = "string", nullable = false, comment = "Session the event belongs to; a session ends after 30 minutes of inactivity." },
         { name = "first_event_time", type = "timestamp", nullable = false, comment = "Time the first event happened on the client (UTC)." },
         { name = "last_event_time", type = "timestamp", nullable = true, comment = "Time the last event happened on the client (UTC)." },
-        { name = "first_mkt_channel", type = "string", nullable = true, comment = "The first marketing channel from which the customer entered the website." },
+        { name = "first_mkt_channel", type = "string", nullable = false, comment = "The first marketing channel from which the customer entered the website." },
         { name = "customer_id", type = "string", nullable = true, comment = "Foreign key to customers.customer_id. Set only after the visitor logs in, so it can change within a session." },
         { name = "last_event_type", type = "string", nullable = false, comment = "The last page type the user visited during the session." },
         { name = "order_id", type = "string", nullable = true, comment = "Foreign key to orders.order_id for purchase events." },
@@ -385,7 +385,7 @@ module "catalog" {
         { name = "customer_version_id", type = "string", nullable = true, comment = "Foreign key to dim_customer.customer_version_id: the customer's version valid on event_date. Null when customer_id is null or no version was valid on that date." },
         { name = "date_key", type = "int", nullable = false, comment = "event_date as yyyyMMdd. Foreign key to dim_dates.date_key." },
         { name = "converted_customer", type = "boolean", nullable = false, comment = "True when the session ended in a purchase (order_id is not null)." },
-        { name = "mkt_channel", type = "string", nullable = true, comment = "Marketing channel the session landed from: paid_search | paid_social | affiliate | email | organic_search | referral | direct. Foreign key to dim_channel.mkt_channel." },
+        { name = "mkt_channel", type = "string", nullable = false, comment = "Marketing channel the session landed from: paid_search | paid_social | affiliate | email | organic_search | referral | direct. Foreign key to dim_channel.mkt_channel." },
       ]
     }
     "processed/kpi_channel_performance" = {
@@ -396,7 +396,7 @@ module "catalog" {
         { name = "date", type = "date", comment = "Day the sessions started, the orders were placed and the spend was incurred (UTC). Partition column." },
       ]
       columns = [
-        { name = "mkt_channel", type = "string", nullable = true, comment = "Marketing channel: paid_search | paid_social | affiliate | email | organic_search | referral | direct. Null for sessions fact_session has no channel for." },
+        { name = "mkt_channel", type = "string", nullable = false, comment = "Marketing channel: paid_search | paid_social | affiliate | email | organic_search | referral | direct." },
         { name = "sessions", type = "bigint", nullable = false, comment = "Sessions that started on date through mkt_channel. 0 when none." },
         { name = "converted_sessions", type = "bigint", nullable = false, comment = "Sessions among sessions that ended in a purchase. 0 when none." },
         { name = "attributed_net_revenue_eur", type = "decimal(12,2)", nullable = false, comment = "Net revenue in Euros, excluding VAT, after returns, of the non-cancelled order lines placed on date and attributed to mkt_channel. 0.00 when none." },
