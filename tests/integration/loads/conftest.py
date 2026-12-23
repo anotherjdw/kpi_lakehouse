@@ -71,6 +71,17 @@ def admin(server: PostgreSQLExecutor, database: str) -> pg8000.native.Connection
     )
 
 
+def as_login(server: PostgreSQLExecutor) -> pg8000.native.Connection:
+    """A connection to the database as the load's login, as another load's session."""
+    return pg8000.native.Connection(
+        user=LOGIN,
+        host=server.host,
+        port=server.port,
+        database=DB_NAME,
+        password=DB_PASSWORD,
+    )
+
+
 @pytest.fixture(scope="session")
 def serving_server(load_postgresql_proc: PostgreSQLExecutor) -> PostgreSQLExecutor:
     """The local server, holding the database, the load's login and the reader roles."""
@@ -186,8 +197,9 @@ class Loads:
                 "--DB_NAME", DB_NAME,
                 "--DB_USER", LOGIN,
                 "--DB_SCHEMA", SCHEMA,
-                "--READERS", ",".join(readers or []),
+                "--READERS", ",".join(readers or []) or "none",
                 "--KEEP_TABLES_PATH", str(self.keep_path()),
+                "--environment", "test",
             ],
         )  # fmt: skip
         self.capsys.readouterr()

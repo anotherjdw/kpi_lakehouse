@@ -5,7 +5,9 @@
 # tables between the AMEND:TABLES markers, are rebuilt from the job specs and
 # contracts by `engineering-automation generate create-job` and `generate
 # codegen`. Do not remove the markers -- the sync targets them -- and do not
-# edit between them: the next sync replaces it.
+# edit between them: the next sync replaces it. Until the tool accepts the
+# contracts' destination entries, the loads between the AMEND:LOADS markers, and
+# their alarms in AMEND:ALERTS, are written by hand as the tool will write them.
 
 locals {
   name_prefix = "${var.data_product}-${var.environment}"
@@ -63,6 +65,10 @@ module "iam" {
   alert_topic_arn         = module.alerting.topic_arn
   extract_database_logins = module.extract.database_logins
   extract_object_arns     = module.extract.object_arns
+  load_database_logins    = module.load.database_logins
+  load_bucket_arns        = module.load.bucket_arns
+  load_read_object_arns   = module.load.read_object_arns
+  load_state_object_arns  = module.load.state_object_arns
 }
 
 # The cost controls: the environment's Glue log groups with their retention, and in prod the
@@ -889,43 +895,57 @@ module "alerting" {
 
   run_record_log_group = module.finops.run_record_log_group
 
-  # None for the ETL jobs while the Glue workflow runs weekly: a CloudWatch alarm can look back
-  # at most 7 days (168 hours), too short to catch a missed weekly run. Failed and stopped runs
-  # still alert: the Glue jobs publish their own failure and stop alerts to the topic.
+  # Without alerts (dev), the module creates none of the alarms below. Of an extract's or a
+  # load's alarms, it creates only those of an extract or a load that exists in this
+  # environment, since its server may have no entry for it.
+  alerts_enabled = var.alerts_enabled
+  extract_jobs   = module.extract.extract_jobs
+  load_jobs      = module.load.load_jobs
+
+  # None of the ETL jobs has a missed-success alarm while the Glue workflow runs weekly: a
+  # CloudWatch alarm can look back at most 7 days (168 hours), too short to catch a missed
+  # weekly run. Failed and stopped runs still alert: the Glue jobs publish their own failure
+  # and stop alerts to the topic.
   #
-  # The extracts (module "extract" below) can't publish their own alerts, so each gets a
-  # missed-success alarm after its server's missed_success_hours in source_servers.yaml, and a
-  # failed-run alarm. Keyed by the Glue job's name without the prefix. The tool will write both
-  # maps; here they are written by hand.
+  # The extracts (module "extract") and the loads (module "load") can't publish their own
+  # alerts, so each gets a failed-run alarm; each extract a missed-success alarm after its
+  # server's missed_success_hours in source_servers.yaml; each load a dropped-objects alarm, and
+  # a missed-success alarm after its ETL job's missed_success_hours, which none of the kpi_*
+  # jobs sets. Keyed by the Glue job's name without the prefix. Missed landings (A5b): 26 hours
+  # (24 + 2) for sources that still land once a day, whatever the Glue workflow's schedule.
   # ---------------------------------------------------------------------------
   # BEGIN alarms (managed by engineering-automation -- do not edit by hand)
   # >>> AMEND:ALERTS
   missed_success_alarms = {
-    for k, v in {
-      "extract-categories_raw"  = { missed_success_hours = 26 }
-      "extract-customers_raw"   = { missed_success_hours = 26 }
-      "extract-order_items_raw" = { missed_success_hours = 26 }
-      "extract-orders_raw"      = { missed_success_hours = 26 }
-      "extract-products_raw"    = { missed_success_hours = 26 }
-      "extract-returns_raw"     = { missed_success_hours = 26 }
-    } : k => v if var.alerts_enabled
+    "extract-categories_raw"  = { missed_success_hours = 26 }
+    "extract-customers_raw"   = { missed_success_hours = 26 }
+    "extract-order_items_raw" = { missed_success_hours = 26 }
+    "extract-orders_raw"      = { missed_success_hours = 26 }
+    "extract-products_raw"    = { missed_success_hours = 26 }
+    "extract-returns_raw"     = { missed_success_hours = 26 }
   }
-  failed_run_alarms = var.alerts_enabled ? toset([
+
+  failed_run_alarms = [
     "extract-categories_raw",
     "extract-customers_raw",
     "extract-order_items_raw",
     "extract-orders_raw",
     "extract-products_raw",
     "extract-returns_raw",
-  ]) : toset([])
+    "load-kpi_channel_performance",
+    "load-kpi_daily_sales",
+    "load-kpi_return_rate",
+  ]
 
-  # Missed landings (A5b): 26 hours (24 + 2) for sources that still land once a day, whatever
-  # the Glue workflow's schedule.
+  dropped_object_alarms = [
+    "load-kpi_channel_performance",
+    "load-kpi_daily_sales",
+    "load-kpi_return_rate",
+  ]
+
   landing_alarms = {
-    for k, v in {
-      session_events  = { layer = "raw", missed_landing_hours = 26 }
-      marketing_spend = { layer = "raw", missed_landing_hours = 26 }
-    } : k => v if var.alerts_enabled
+    "raw/marketing_spend" = { layer = "raw", dataset = "marketing_spend", missed_landing_hours = 26, owner = "Marketing (ad platform exports)" }
+    "raw/session_events"  = { layer = "raw", dataset = "session_events", missed_landing_hours = 26, owner = "Tracking collector" }
   }
   # <<< AMEND:ALERTS
   # END alarms
@@ -984,6 +1004,61 @@ module "extract" {
   }
   # <<< AMEND:EXTRACTS
   # END extracts
+  # ---------------------------------------------------------------------------
+}
+
+# ---------------------------------------------------------------------------
+# Loads: each output whose contract names a destination, loaded into a table of a database
+# ---------------------------------------------------------------------------
+
+# The servers come from src/kpi_lakehouse/destination_servers.yaml, with nulls written resolved
+# (a timeout_minutes of null as 60, worker_type and number_of_workers of null as 2 G.1X) and
+# each server's cost per hour on Flex; the loads from the output contracts that name a
+# destination, each with its ETL job and that job's owner. The tool will write both maps; here
+# they are written by hand. An environment gets loads only for the servers with an entry for
+# it. The loads' triggers join the `daily` workflow, which holds their ETL jobs.
+module "load" {
+  source = "./modules/load"
+
+  name_prefix         = local.name_prefix
+  environment         = var.environment
+  role_arn            = module.iam.glue_load_role_arn
+  bucket_names        = module.s3.bucket_names
+  scripts_bucket_name = module.s3.bucket_names["scripts"]
+  log_group_prefix    = module.finops.glue_log_group_prefix
+  clusters            = module.extract.clusters
+  etl_job_names       = module.glue.job_names
+  workflow_name       = module.glue.workflow_names["daily"]
+  rewrite_keep_lists  = var.data_expiry_days != null
+  tags                = var.tags
+
+  # ---------------------------------------------------------------------------
+  # BEGIN loads (managed by engineering-automation -- do not edit by hand)
+  # >>> AMEND:LOADS
+  servers = {
+    serving = {
+      timeout_minutes   = 60
+      worker_type       = "G.1X"
+      number_of_workers = 2
+      cost_per_hour_usd = "0.58"
+      environments = {
+        dev = {
+          cluster  = "shop-sim"
+          database = "shop"
+          user     = "load_dev"
+          schema   = "serving_dev"
+          readers  = []
+        }
+      }
+    }
+  }
+  loads = {
+    kpi_channel_performance = { destination = "serving", layer = "processed", dataset = "kpi_channel_performance", job = "kpi_channel_performance", owner = "data-engineering" }
+    kpi_daily_sales         = { destination = "serving", layer = "processed", dataset = "kpi_daily_sales", job = "kpi_daily_sales", owner = "data-engineering" }
+    kpi_return_rate         = { destination = "serving", layer = "processed", dataset = "kpi_return_rate", job = "kpi_return_rate", owner = "data-engineering" }
+  }
+  # <<< AMEND:LOADS
+  # END loads
   # ---------------------------------------------------------------------------
 }
 

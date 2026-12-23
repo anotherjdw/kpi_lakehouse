@@ -6,31 +6,41 @@ since its last successful run into the table named after the contract's `physica
 schema `--DB_SCHEMA`, with exactly the contract's columns:
 
     connect    sign a login token from the job's role (`runtime/extract.py`'s)
-    prepare    read the schema's keep list and check it holds the load's own table, create
-               the schema if it is missing, check every reader role exists, and drop the
+    prepare    read the schema's keep list and check it holds the load's own table; then, in
+               one transaction under the schema's lock: create the schema if it is missing,
+               check the load's login owns it, and take `SELECT` and `USAGE` away from every
+               role no longer listed; then check every reader role exists, and drop the
                load's own staging and new tables an earlier run left
     compare    work out the code of the contract's column list and read the table's comment;
                the run rebuilds when the table is missing, its comment differs, or there is no
                watermark file
     read       list the dataset's date folders with the time each file was written: a rebuild
-               reads them all, a normal run those holding a file written after the watermark
+               reads them all, a normal run those holding a file written after the watermark.
+               Each folder is read in the column layout it was written in and turned into the
+               contract's current one, where that loses nothing
     write      a normal run: Spark writes the rows into `<table>__staging`, then one
-               transaction deletes their dates from the table and inserts them. A rebuild:
-               Spark writes every row into `<table>__new`, the load sets `NOT NULL` and the
-               primary key, then one transaction drops the old table with `CASCADE`, renames
-               the new one, names its key `<table>_pkey`, sets its comment and grants its readers
-    grant      make the schema's `USAGE` and the table's `SELECT` match `--READERS`
+               transaction deletes their dates from the table, inserts them and grants the
+               readers. A rebuild: Spark writes every row into `<table>__new`, the load sets
+               `NOT NULL` and the primary key, then one transaction drops the old table with
+               `CASCADE`, renames the new one, names its key `<table>_pkey`, sets its comment
+               and grants its readers
+    grant      in a run that wrote nothing, make the schema's `USAGE` and the table's `SELECT`
+               match `--READERS`
     clean_up   drop the staging table; read the keep list again, the one the latest apply
                wrote, and drop each table of the schema that carries a load's comment and
                isn't in it, with `CASCADE`
     watermark  save the time the run started, less 2 minutes
 
-Readers never see missing days, and a failed run leaves the table and the watermark as they
-were. Dropping a table waits at most `LOCK_TIMEOUT_SECONDS` for the queries reading it, in up
-to `LOCK_ATTEMPTS` attempts `LOCK_PAUSE_SECONDS` apart; an attempt Postgres ends to break a
-deadlock with a reader is tried again the same way. Before each drop the load reads the
-views and materialized views `CASCADE` takes with it; the run record lists them, and a run
-that dropped anything prints one `LOAD_DROPPED` line, which the dropped-objects alarm matches.
+Readers never see missing days. A run that fails in or before its write step leaves the table
+as it was; a run that fails after it has already written the table, and dropped what a
+rebuild's switch drops, but saves no watermark, so the next run loads the same folders again.
+A reader taken off the list loses its access in the prepare step, so even a run that fails
+later takes it away. Dropping a table waits at most `LOCK_TIMEOUT_SECONDS` for the queries
+reading it, in up to `LOCK_ATTEMPTS` attempts `LOCK_PAUSE_SECONDS` apart; an attempt Postgres
+ends to break a deadlock with a reader is tried again the same way. Before each drop the load
+reads the views and materialized views `CASCADE` takes with it; the run record lists them, and
+a run that dropped anything prints one `LOAD_DROPPED` line, which the dropped-objects alarm
+matches.
 
 The run record is the ETL jobs' (`runtime/job_settings.py`), with the job named
 `load-<contract>`. A load is given no `--ALERT_TOPIC_ARN`: it runs in the database's network,
@@ -46,10 +56,23 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import reduce
 from typing import Any, TypeVar
 
-from pyspark.sql import DataFrame, SparkSession
-from pyspark.sql.types import StructType
+from pyspark.sql import Column, DataFrame, SparkSession
+from pyspark.sql import functions as F
+from pyspark.sql.types import (
+    ByteType,
+    DataType,
+    DecimalType,
+    DoubleType,
+    FloatType,
+    IntegerType,
+    LongType,
+    ShortType,
+    StructField,
+    StructType,
+)
 
 from kpi_lakehouse.runtime.extract import (
     connection_options,
@@ -84,8 +107,9 @@ RETRIED_STATES = (LOCK_NOT_AVAILABLE, DEADLOCK_DETECTED)
 # The grantee that stands for every role, which has no row of its own in `pg_roles`.
 PUBLIC = "PUBLIC"
 
-# Taken by every change to a schema's rights, so two loads into the schema never change them
-# at the same moment, which Postgres refuses with "tuple concurrently updated".
+# Taken by every load before it creates its schema or changes the schema's rights, so two loads
+# into the schema never do either at the same moment, which Postgres refuses: a duplicate key
+# when both create it, "tuple concurrently updated" when both change its rights.
 GRANTS_LOCK = "load grants on schema "
 
 # A finished table's comment: the code of the contract's column list it was built from. The
@@ -101,6 +125,23 @@ KEY_SUFFIX = "_pkey"
 
 # The line a run that dropped a table or a view prints, which the dropped-objects alarm matches.
 DROPPED_PREFIX = "LOAD_DROPPED"
+
+# `--READERS`' value for an empty readers list: Terraform writes it, so a readers argument left
+# out or misspelt fails the run instead of reading as no readers. No reader role may take it.
+NO_READERS = "none"
+
+# The whole-number types, each with the most decimal digits its values hold, in widening order:
+# a column whose type moves later in the list, or to a decimal with as many digits before its
+# point, keeps every value it held.
+WHOLE_NUMBER_DIGITS: tuple[tuple[type[DataType], int], ...] = (
+    (ByteType, 3),
+    (ShortType, 5),
+    (IntegerType, 10),
+    (LongType, 19),
+)
+
+# How many dates an error about old folders names before it gives only their count.
+DATES_NAMED = 5
 
 T = TypeVar("T")
 
@@ -127,42 +168,56 @@ class Load:
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse a load's Glue arguments, the same for every load, ignoring Glue's own.
 
-    Terraform sets them all; `--JOB_NAME`, `--JOB_RUN_ID` and `--environment` go into the run
-    record. `--READERS` is a list of names separated by commas; `--KEEP_TABLES_PATH` is the
-    schema's keep list, a file Terraform writes.
+    Every argument Terraform sets is required, so one left out of the job's definition, or
+    misspelt there, fails the run before it starts, naming it; Glue's run ignores a name it
+    doesn't declare. `--JOB_NAME` and `--JOB_RUN_ID`, which Glue sets, and `--environment`,
+    which Terraform sets, go into the run record. `--READERS` is a list of names separated by
+    commas, or `none`; `--KEEP_TABLES_PATH` is the schema's keep list, a file Terraform writes.
 
     Args:
         argv: The arguments to read; the process's own when None.
 
     Returns:
-        The parsed arguments; one not given is None.
+        The parsed arguments; `--JOB_NAME` and `--JOB_RUN_ID` are None when not given.
     """
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("--INPUT_PATH", type=str)
-    parser.add_argument("--STATE_PATH", type=str)
-    parser.add_argument("--DB_HOST", type=str)
-    parser.add_argument("--DB_PORT", type=int)
-    parser.add_argument("--DB_NAME", type=str)
-    parser.add_argument("--DB_USER", type=str)
-    parser.add_argument("--DB_SCHEMA", type=str)
-    parser.add_argument("--READERS", type=str)
-    parser.add_argument("--KEEP_TABLES_PATH", type=str)
+    parser.add_argument("--INPUT_PATH", type=str, required=True)
+    parser.add_argument("--STATE_PATH", type=str, required=True)
+    parser.add_argument("--DB_HOST", type=str, required=True)
+    parser.add_argument("--DB_PORT", type=int, required=True)
+    parser.add_argument("--DB_NAME", type=str, required=True)
+    parser.add_argument("--DB_USER", type=str, required=True)
+    parser.add_argument("--DB_SCHEMA", type=str, required=True)
+    parser.add_argument("--READERS", type=str, required=True)
+    parser.add_argument("--KEEP_TABLES_PATH", type=str, required=True)
+    parser.add_argument("--environment", type=str, required=True)
     parser.add_argument("--JOB_NAME", type=str)
     parser.add_argument("--JOB_RUN_ID", type=str)
-    parser.add_argument("--environment", type=str)
     return parser.parse_known_args(argv)[0]
 
 
-def names(text: str | None) -> list[str]:
-    """Read a list argument, `--READERS`, into its names.
+def names(text: str) -> list[str]:
+    """Read `--READERS` into the reader roles' names.
 
     Args:
-        text: Names separated by commas; None or empty for none.
+        text: Names separated by commas, or `none` for no reader.
 
     Returns:
-        The names, each once, sorted.
+        The names, each once, sorted; none for `none`.
+
+    Raises:
+        ValueError: If the text names no role and isn't `none`, or names `none` beside other
+            roles, so a list Terraform wrote wrongly never reads as no readers.
     """
-    return sorted({name.strip() for name in (text or "").split(",") if name.strip()})
+    if text.strip() == NO_READERS:
+        return []
+    listed = sorted({name.strip() for name in text.split(",") if name.strip()})
+    if not listed or NO_READERS in listed:
+        raise ValueError(
+            f"--READERS is {text!r}: it must name the reader roles, separated by commas, or "
+            f"be {NO_READERS!r} for no reader."
+        )
+    return listed
 
 
 def check_keep(load: Load, keep: list[str], path: str) -> None:
@@ -491,11 +546,12 @@ def schema_tables_sql(schema: str) -> str:
 
 
 def grants_lock_sql(schema: str) -> str:
-    """Build the statement that makes one load at a time change a schema's rights.
+    """Build the statement that makes one load at a time create a schema or change its rights.
 
-    Every load into a schema makes its `USAGE` match the readers list, and Postgres refuses a
-    change to a schema's rights while another transaction's change waits to commit. The lock
-    is Postgres's transaction-level advisory lock, let go when the transaction ends.
+    Every load into a schema creates it when it is missing and makes its `USAGE` match the
+    readers list. Postgres refuses a second `CREATE SCHEMA IF NOT EXISTS` while the first waits
+    to commit, and a change to a schema's rights while another transaction's change does. The
+    lock is Postgres's transaction-level advisory lock, let go when the transaction ends.
 
     Args:
         schema: The schema.
@@ -601,11 +657,182 @@ def dates_to_load(
     return sorted(day for day, written in times.items() if written > watermark)
 
 
-def read_rows(spark: SparkSession, load: Load, input_path: str, dates: list[str]) -> DataFrame:
-    """Read the rows of the date folders, in the contract's column order.
+def dataset_exists(spark: SparkSession, input_path: str) -> bool:
+    """Tell whether the dataset's folder exists.
 
-    The ETL job's `write()` checked the rows against the contract, so they aren't checked
-    again here.
+    Args:
+        spark: The active SparkSession.
+        input_path: The dataset's folder, `--INPUT_PATH`.
+
+    Returns:
+        True when it exists.
+    """
+    file_system, base = hadoop_file(spark, input_path)
+    return bool(file_system.exists(base))
+
+
+def check_dataset(input_path: str, found: bool, table_found: bool, table: str) -> None:
+    """Refuse a run whose dataset folder is missing while its table exists.
+
+    A dataset no job has written yet gets an empty table. But a table that exists has been
+    loaded from the folder, so a missing folder means `--INPUT_PATH` is wrong, and a rebuild
+    would replace the table with an empty one and drop its views.
+
+    Args:
+        input_path: The dataset's folder, `--INPUT_PATH`.
+        found: Whether the folder exists.
+        table_found: Whether the load's table exists.
+        table: The table, as `schema.table`, to name in the error.
+
+    Raises:
+        ValueError: If the folder is missing and the table exists.
+    """
+    if table_found and not found:
+        raise ValueError(
+            f"The dataset folder {input_path} doesn't exist, but the table {table} does, so "
+            "--INPUT_PATH is wrong; the run stops before changing the table."
+        )
+
+
+def folder_layout(spark: SparkSession, input_path: str, column: str, day: str) -> StructType:
+    """Read the column layout one date folder was written in, from all of its parquet files.
+
+    An ETL job's run writes a folder whole, so it holds one layout: the contract's columns when
+    that run wrote it. The footers of all its files are merged all the same, so a file put
+    there by hand in another layout keeps its values: one that adds a column brings it into
+    the layout, and one whose column types conflict with the others' fails the read. The date
+    column is in the folder's name, not in its files, so it isn't part of the layout.
+
+    Args:
+        spark: The active SparkSession.
+        input_path: The dataset's folder, `--INPUT_PATH`.
+        column: The partition column the folders are named after.
+        day: The folder's date, YYYY-MM-DD.
+
+    Returns:
+        The columns of the folder's files, merged, each nullable.
+    """
+    folder = f"{input_path.rstrip('/')}/{column}={day}"
+    return spark.read.option("mergeSchema", "true").parquet(folder).schema
+
+
+def same_columns(layout: StructType, schema: StructType) -> bool:
+    """Tell whether a layout has exactly the schema's columns, by name, type and order.
+
+    Args:
+        layout: A folder's layout, from `folder_layout`.
+        schema: The contract's columns, the date column left out.
+
+    Returns:
+        True when names and types agree, whatever each column's nullability.
+    """
+    return [(field.name, field.dataType) for field in layout.fields] == [
+        (field.name, field.dataType) for field in schema.fields
+    ]
+
+
+def whole_number_digits(data_type: DataType) -> tuple[int, int] | None:
+    """Give a whole-number type's place in the widening order and its digits.
+
+    Args:
+        data_type: A column's type.
+
+    Returns:
+        The type's place in `WHOLE_NUMBER_DIGITS` and its digits; None for any other type.
+    """
+    for place, (kind, digits) in enumerate(WHOLE_NUMBER_DIGITS):
+        if isinstance(data_type, kind):
+            return place, digits
+    return None
+
+
+def converts_exactly(old: DataType, new: DataType) -> bool:
+    """Tell whether every value of one type converts to another unchanged.
+
+    The conversions that keep every value: a whole number to a wider whole number, or to a
+    decimal with as many digits before its point; a decimal to one with as many digits on
+    either side of its point; a float to a double. Any other change may lose or alter a value.
+
+    Args:
+        old: The type a folder was written with.
+        new: The contract's type now.
+
+    Returns:
+        True when the types are equal or the conversion keeps every value.
+    """
+    if old == new:
+        return True
+    whole_old, whole_new = whole_number_digits(old), whole_number_digits(new)
+    if whole_old is not None and whole_new is not None:
+        return whole_new[0] >= whole_old[0]
+    if whole_old is not None and isinstance(new, DecimalType):
+        return new.precision - new.scale >= whole_old[1]
+    if isinstance(old, DecimalType) and isinstance(new, DecimalType):
+        return new.scale >= old.scale and new.precision - new.scale >= old.precision - old.scale
+    return isinstance(old, FloatType) and isinstance(new, DoubleType)
+
+
+def named_dates(dates: list[str]) -> str:
+    """Name a list of dates in an error, the first few and how many there are.
+
+    Args:
+        dates: The dates, sorted.
+
+    Returns:
+        E.g. "2026-01-01, 2026-01-02 (2 folders)".
+    """
+    shown = ", ".join(dates[:DATES_NAMED])
+    more = ", ..." if len(dates) > DATES_NAMED else ""
+    return f"{shown}{more} ({len(dates)} folder{'s' if len(dates) != 1 else ''})"
+
+
+def conversion(layout: StructType, field: StructField, dates: list[str]) -> Column:
+    """Build the column that turns a layout's values of one contract column into its own.
+
+    A column the layout lacks is null, when the contract lets it be; a column of another type
+    is converted, when that keeps every value.
+
+    Args:
+        layout: The layout the folders were written in.
+        field: One column of the contract, other than the date column.
+        dates: The folders written in the layout, to name in an error.
+
+    Returns:
+        The column, named and typed as the contract's.
+
+    Raises:
+        ValueError: If the layout lacks a column the contract makes required, or holds it in a
+            type that doesn't convert exactly, naming the column and the folders.
+    """
+    old = {column.name: column.dataType for column in layout.fields}.get(field.name)
+    if old is None:
+        if not field.nullable:
+            raise ValueError(
+                f"The folders {named_dates(dates)} were written without the column "
+                f"{field.name}, which the contract now makes required, so their rows can't be "
+                "loaded. A loaded output's contract can't make a column required that its older "
+                "folders lack: add the column with required: false, or put the contract back."
+            )
+        return F.lit(None).cast(field.dataType).alias(field.name)
+    if not converts_exactly(old, field.dataType):
+        raise ValueError(
+            f"The folders {named_dates(dates)} were written with the column {field.name} as "
+            f"{old.simpleString()}, which doesn't convert to the contract's "
+            f"{field.dataType.simpleString()} without changing values, so their rows can't be "
+            "loaded."
+        )
+    return F.col(field.name).cast(field.dataType).alias(field.name)
+
+
+def read_rows(spark: SparkSession, load: Load, input_path: str, dates: list[str]) -> DataFrame:
+    """Read the rows of the date folders, in the contract's columns and their order.
+
+    A job rewrites only the folders of its run, so after a change to the contract's columns
+    older folders keep the layout they were written in. The folders are read in groups of one
+    layout, each in its own, then turned into the contract's: a column the contract no longer
+    has is left out, a column it added is null, and a type it widened is converted, which
+    keeps every value. The files are never changed. The ETL job's `write()` checked the rows
+    against the contract, so they aren't checked again here.
 
     Args:
         spark: The active SparkSession.
@@ -615,13 +842,41 @@ def read_rows(spark: SparkSession, load: Load, input_path: str, dates: list[str]
 
     Returns:
         The rows, with the contract's columns.
+
+    Raises:
+        ValueError: If folders lack a column the contract makes required, or hold a column in
+            a type that doesn't convert exactly, naming them (`conversion`).
     """
     if not dates:
         return spark.createDataFrame([], load.schema)
-    rows = create_pyspark_dataframe(
-        spark, input_path, load.schema, "parquet", dates, load.partition_column
+    date_field = load.schema[load.partition_column]
+    columns = StructType(
+        [field for field in load.schema.fields if field.name != load.partition_column]
     )
-    return rows.select(*load.schema.fieldNames())
+    groups: dict[str, tuple[StructType, list[str]]] = {}
+    for day in dates:
+        layout = folder_layout(spark, input_path, load.partition_column, day)
+        groups.setdefault(layout.json(), (layout, []))[1].append(day)
+    frames: list[DataFrame] = []
+    for layout, days in groups.values():
+        if same_columns(layout, columns):
+            rows = create_pyspark_dataframe(
+                spark, input_path, load.schema, "parquet", days, load.partition_column
+            )
+            frames.append(rows.select(*load.schema.fieldNames()))
+            continue
+        written = StructType([*layout.fields, date_field])
+        rows = create_pyspark_dataframe(
+            spark, input_path, written, "parquet", days, load.partition_column
+        )
+        converted = [
+            F.col(field.name)
+            if field.name == load.partition_column
+            else conversion(layout, field, days)
+            for field in load.schema.fields
+        ]
+        frames.append(rows.select(*converted))
+    return reduce(DataFrame.unionByName, frames)
 
 
 def write_table(rows: DataFrame, args: argparse.Namespace, table: str) -> None:
@@ -803,8 +1058,57 @@ def with_lock_retries(
     raise AssertionError("unreachable: the last attempt returns or raises")
 
 
+def schema_owner_sql(schema: str) -> str:
+    """Build the query that gives a schema's owner and the login the load runs as.
+
+    Args:
+        schema: The schema.
+
+    Returns:
+        The SELECT statement, giving the owner (null when the schema doesn't exist) and the
+        current login.
+    """
+    return (
+        "SELECT pg_get_userbyid(namespace.nspowner), current_user "
+        f"FROM (SELECT {literal(schema)} AS name) AS wanted "
+        "LEFT JOIN pg_namespace AS namespace ON namespace.nspname = wanted.name"
+    )
+
+
+def check_schema_owner(schema: str, owner: str | None, login: str | None) -> None:
+    """Refuse a schema another role owns, whose rights the load could not change.
+
+    Postgres lets only a schema's owner grant or revoke `USAGE` on it, and answers anyone else
+    with a warning, not an error, so the readers list would silently not hold. The load creates
+    its schema itself, and so owns it.
+
+    Args:
+        schema: The schema.
+        owner: Its owner, from `schema_owner_sql`.
+        login: The load's login.
+
+    Raises:
+        ValueError: If the owner isn't the load's login, naming both.
+    """
+    if owner != login:
+        raise ValueError(
+            f"The schema {schema} is owned by {owner}, not by this load's login {login}, so the "
+            "load can't make its rights match the readers list. The load creates its schema "
+            f"itself; the database's owner gives it to the login (ALTER SCHEMA {ident(schema)} "
+            f"OWNER TO {ident(login or '')}), or drops it if it holds nothing."
+        )
+
+
 def prepare(connection: Any, schema: str, load: Load, readers: list[str]) -> None:
-    """Create the schema if it is missing, check the readers exist, drop leftover tables.
+    """Create the schema if it is missing, check it, take away unlisted readers' rights.
+
+    First, in one transaction under the schema's lock, so two loads into a new schema never
+    create it at the same moment, which Postgres refuses: create the schema if it is missing,
+    check the load's login owns it, and take `SELECT` on the table and `USAGE` on the schema
+    away from every role no longer listed. That commits before anything else is checked, so a
+    run that fails later, on a reader role that doesn't exist yet included, still takes them
+    away. Then check every reader role exists, and drop the load's own staging and new tables
+    an earlier run left.
 
     Args:
         connection: The JDBC connection.
@@ -813,10 +1117,16 @@ def prepare(connection: Any, schema: str, load: Load, readers: list[str]) -> Non
         readers: The reader roles, from `--READERS`.
 
     Raises:
-        ValueError: If a reader role doesn't exist in the database, naming each; nothing has
-            been loaded then.
+        ValueError: If another role owns the schema, when nothing has changed; or if a reader
+            role doesn't exist in the database, naming each, when only the schema and the
+            rights taken away have changed and nothing has been loaded.
     """
-    execute(connection, f"CREATE SCHEMA IF NOT EXISTS {ident(schema)}")
+    with transaction(connection):
+        execute(connection, grants_lock_sql(schema))
+        execute(connection, f"CREATE SCHEMA IF NOT EXISTS {ident(schema)}")
+        owner, login = query(connection, schema_owner_sql(schema))[0]
+        check_schema_owner(schema, owner, login)
+        revoke_unlisted(connection, schema, load.table, readers)
     if readers:
         found = {row[0] for row in query(connection, missing_roles_sql(readers))}
         missing = [role for role in readers if role not in found]
@@ -830,12 +1140,13 @@ def prepare(connection: Any, schema: str, load: Load, readers: list[str]) -> Non
         execute(connection, f"DROP TABLE IF EXISTS {qualified(schema, load.table + suffix)}")
 
 
-def grant_readers(connection: Any, schema: str, table: str, readers: list[str]) -> None:
-    """Make the schema's `USAGE` and the table's `SELECT` match the readers list.
+def revoke_unlisted(connection: Any, schema: str, table: str, readers: list[str]) -> None:
+    """Take `SELECT` on the table and `USAGE` on the schema away from every role not listed.
 
-    A role no longer listed loses both, and so does `PUBLIC`, every role, if an admin granted
-    it either; the owner, the load's own login, is left alone. The schema's rights are changed
-    under `grants_lock_sql`, held until the caller's transaction ends.
+    `PUBLIC`, every role, loses both too if an admin granted it either; the owner, the load's
+    own login, is left alone. A table that doesn't exist yet has no rights to take. The
+    schema's rights are changed under `grants_lock_sql`, held until the caller's transaction
+    ends.
 
     Args:
         connection: The JDBC connection, inside the caller's transaction.
@@ -843,17 +1154,36 @@ def grant_readers(connection: Any, schema: str, table: str, readers: list[str]) 
         table: The load's table.
         readers: The reader roles, from `--READERS`.
     """
-    target = qualified(schema, table)
-    holding = {row[0] for row in query(connection, table_readers_sql(schema, table))}
-    for role in sorted(name for name in holding if name and name not in readers):
-        execute(connection, f"REVOKE SELECT ON {target} FROM {grantee(role)}")
-    for role in readers:
-        if role not in holding:
-            execute(connection, f"GRANT SELECT ON {target} TO {ident(role)}")
+    if table_exists(connection, schema, table):
+        target = qualified(schema, table)
+        holding = {row[0] for row in query(connection, table_readers_sql(schema, table))}
+        for role in sorted(name for name in holding if name and name not in readers):
+            execute(connection, f"REVOKE SELECT ON {target} FROM {grantee(role)}")
     execute(connection, grants_lock_sql(schema))
     holding = {row[0] for row in query(connection, schema_readers_sql(schema))}
     for role in sorted(name for name in holding if name and name not in readers):
         execute(connection, f"REVOKE USAGE ON SCHEMA {ident(schema)} FROM {grantee(role)}")
+
+
+def grant_readers(connection: Any, schema: str, table: str, readers: list[str]) -> None:
+    """Make the schema's `USAGE` and the table's `SELECT` match the readers list.
+
+    Takes the rights away from every role no longer listed (`revoke_unlisted`), then grants
+    them to every listed role that lacks them, under the schema's lock.
+
+    Args:
+        connection: The JDBC connection, inside the caller's transaction.
+        schema: The schema.
+        table: The load's table, which exists.
+        readers: The reader roles, from `--READERS`.
+    """
+    revoke_unlisted(connection, schema, table, readers)
+    target = qualified(schema, table)
+    holding = {row[0] for row in query(connection, table_readers_sql(schema, table))}
+    for role in readers:
+        if role not in holding:
+            execute(connection, f"GRANT SELECT ON {target} TO {ident(role)}")
+    holding = {row[0] for row in query(connection, schema_readers_sql(schema))}
     for role in readers:
         if role not in holding:
             execute(connection, f"GRANT USAGE ON SCHEMA {ident(schema)} TO {ident(role)}")
@@ -963,12 +1293,17 @@ def switch(
 
 
 def replace_dates(
-    spark: SparkSession, rows: DataFrame, args: argparse.Namespace, load: Load
+    spark: SparkSession,
+    rows: DataFrame,
+    args: argparse.Namespace,
+    load: Load,
+    readers: list[str],
 ) -> None:
     """Write a normal run's rows through the staging table into the table, in one transaction.
 
     Spark writes the rows into `<table>__staging`; then one transaction deletes from the table
-    every date the staging table holds and inserts its rows. A failure leaves the table as it
+    every date the staging table holds, inserts its rows and makes the rights match the
+    readers list, so the rows and the rights commit together. A failure leaves the table as it
     was.
 
     Args:
@@ -976,11 +1311,13 @@ def replace_dates(
         rows: The rows of the folders read.
         args: The load's parsed arguments.
         load: The load's table.
+        readers: The reader roles, from `--READERS`.
     """
     write_table(rows, args, load.table + STAGING_SUFFIX)
     with database(spark, args) as connection, transaction(connection):
         for sql in replace_dates_sql(args.DB_SCHEMA, load):
             execute(connection, sql)
+        grant_readers(connection, args.DB_SCHEMA, load.table, readers)
 
 
 def clean_up(
@@ -1067,8 +1404,11 @@ def run(load: Load) -> None:
         load: The load's table, from its entry script.
 
     Raises:
-        ValueError: If the keep list is missing, unreadable or leaves out the load's own
-            table, or a reader role doesn't exist.
+        ValueError: If `--READERS` names no role and isn't `none`, before the run record
+            opens; or, inside it, if the keep list is missing, unreadable or leaves out the
+            load's own table, another role owns the schema, a reader role doesn't exist, the
+            dataset folder is missing while the table exists, or folders can't be turned into
+            the contract's columns.
     """
     args = parse_arguments()
     readers = names(args.READERS)
@@ -1089,10 +1429,13 @@ def run(load: Load) -> None:
             with phase(record, "compare"):
                 with database(spark, args) as connection:
                     comment = query(connection, comment_sql(schema, load.table))[0][0]
+                    table_found = table_exists(connection, schema, load.table)
                 watermark = read_watermark(spark, args.STATE_PATH)
                 rebuild = comment != table_comment(load.schema) or watermark is None
             record.metrics["rebuilt"] = rebuild
             with phase(record, "read"):
+                found = dataset_exists(spark, args.INPUT_PATH)
+                check_dataset(args.INPUT_PATH, found, table_found, f"{schema}.{load.table}")
                 times = folder_times(spark, args.INPUT_PATH, load.partition_column)
                 dates = dates_to_load(times, watermark, rebuild)
                 rows = read_rows(spark, load, args.INPUT_PATH, dates).persist()
@@ -1103,12 +1446,12 @@ def run(load: Load) -> None:
                         build_new_table(spark, rows, args, load)
                         dropped_views += switch(spark, args, load, readers)
                     elif dates:
-                        replace_dates(spark, rows, args, load)
+                        replace_dates(spark, rows, args, load, readers)
             finally:
                 rows.unpersist()
             record.metrics["rows_loaded"] = count
             record.metrics["dates_loaded"] = dates
-            if not rebuild:
+            if not rebuild and not dates:
                 with (
                     phase(record, "grant"),
                     database(spark, args) as connection,

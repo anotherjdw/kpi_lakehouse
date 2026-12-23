@@ -14,3 +14,8 @@ output "glue_extract_role_arn" {
   description = "ARN of the role every extract runs as. Null in an environment without extracts."
   value       = one(aws_iam_role.glue_extract[*].arn)
 }
+
+output "glue_load_role_arn" {
+  description = "ARN of the role every load runs as. Null in an environment without loads."
+  value       = one(aws_iam_role.glue_load[*].arn)
+}

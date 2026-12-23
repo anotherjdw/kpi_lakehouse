@@ -193,6 +193,28 @@ Comparing against reviewed expected data checks that the data is *correct*, not 
 the only thing that executes the generated code before it reaches the lakehouse. A development environment, where
 the  deployed jobs must run successfully before production is updated, is planned (see [Limitations and Next Steps](#limitations-and-next-steps)).
 
+### Changing the columns of a loaded output
+
+An output whose contract has a `destination` (`kpi_channel_performance`, `kpi_daily_sales` and `kpi_return_rate`) is
+also loaded into a Postgres table. A job rewrites only the dates of its run, so its older date folders keep the columns
+they were written with. After a change to the contract's columns, the load reads every folder again and converts the
+older ones to the new columns. It can't convert these four changes, so they aren't allowed in a pull request:
+
+| Change | Why it isn't allowed | Do this instead |
+| --- | --- | --- |
+| A new column with `required: true` | The older folders don't have the column, so it has no value for their dates | Add the column with `required: false` |
+| An optional column made required | An older folder may hold a null in it | Keep `required: false` |
+| A type made narrower, or of another kind (`bigint` to `int`, `string` to `date`) | An older value may not fit the new type | Keep the type, or add an optional column with the new type |
+| A column taken out of the primary key | Two older rows may differ only in that column, and would then share a key | Keep the column in the key |
+
+If one is merged anyway, the load's next run can fail, and the table then keeps the rows of its last good load until the
+contract is put back. The changes aren't allowed even when no older row would break them, because neither the tests nor
+CI read the lake.
+
+These changes are allowed: removing a column that isn't in the key, adding an optional column, making a type wider
+without loss (`int` to `bigint`, `decimal(10,2)` to `decimal(12,2)`), making a required column optional when it isn't in
+the key, and any change to a description.
+
 ### Pipeline specific decisions
 
 * **Customer and product history**: the dimensions keep every version of a customer and product, and the order and

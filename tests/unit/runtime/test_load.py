@@ -6,22 +6,43 @@ tests/integration/loads/.
 
 import json
 import os
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
-from pyspark.sql import SparkSession
-from pyspark.sql.types import DateType, DecimalType, IntegerType, StructField, StructType
+from pyspark.sql import Row, SparkSession
+from pyspark.sql.types import (
+    ByteType,
+    DataType,
+    DateType,
+    DecimalType,
+    DoubleType,
+    FloatType,
+    IntegerType,
+    LongType,
+    ShortType,
+    StringType,
+    StructField,
+    StructType,
+)
 
 from kpi_lakehouse.loads import kpi_channel_performance, kpi_daily_sales, kpi_return_rate
 from kpi_lakehouse.runtime import load as load_module
 from kpi_lakehouse.runtime.load import (
+    KEY_SUFFIX,
     LOAD_COMMENT,
+    NEW_KEY_SUFFIX,
+    NEW_SUFFIX,
+    STAGING_SUFFIX,
     Load,
+    check_dataset,
     check_keep,
+    check_schema_owner,
     column_code,
     constraints_sql,
+    converts_exactly,
     dates_to_load,
     dropped_line,
     folder_times,
@@ -31,10 +52,12 @@ from kpi_lakehouse.runtime.load import (
     ident,
     is_lock_conflict,
     literal,
+    named_dates,
     names,
     orphan_tables,
     parse_arguments,
     read_keep,
+    read_rows,
     replace_dates_sql,
     table_comment,
     with_lock_retries,
@@ -77,20 +100,63 @@ def test_parse_arguments_reads_every_argument_terraform_sets() -> None:
     assert args.DB_PORT == 5432
     assert args.DB_SCHEMA == "serving_dev"
     assert args.KEEP_TABLES_PATH == "s3://scripts/_load_keep/serving_dev.json"
+    assert args.environment == "dev"
+
+
+TERRAFORM_ARGUMENTS = {
+    "--INPUT_PATH": "s3://processed/kpi_daily_sales/",
+    "--STATE_PATH": "s3://processed/_load_state/kpi_daily_sales.json",
+    "--DB_HOST": "shop-sim.cluster",
+    "--DB_PORT": "5432",
+    "--DB_NAME": "shop",
+    "--DB_USER": "load_dev",
+    "--DB_SCHEMA": "serving_dev",
+    "--READERS": "none",
+    "--KEEP_TABLES_PATH": "s3://scripts/_load_keep/serving_dev.json",
+    "--environment": "dev",
+}
+
+
+@pytest.mark.parametrize("left_out", sorted(TERRAFORM_ARGUMENTS))
+def test_parse_arguments_refuses_a_run_missing_an_argument_terraform_sets(
+    left_out: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An argument Terraform sets that its job leaves out, or misspells, fails the run before
+    it starts and is named, rather than read as None."""
+    argv = [
+        part
+        for name, value in TERRAFORM_ARGUMENTS.items()
+        if name != left_out
+        for part in (name, value)
+    ]
+    argv += [left_out.replace("_", "", 1) + "S", "x"]
+
+    with pytest.raises(SystemExit):
+        parse_arguments(argv)
+
+    assert left_out in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        (None, []),
-        ("", []),
+        ("none", []),
+        (" none ", []),
         ("b,a", ["a", "b"]),
         (" a , ,b,a ", ["a", "b"]),
     ],
 )
-def test_names_reads_a_list_argument(text: str | None, expected: list[str]) -> None:
-    """A list argument gives each name once, sorted; an empty one gives none."""
+def test_names_reads_the_readers_argument(text: str, expected: list[str]) -> None:
+    """The readers argument gives each name once, sorted; `none` gives none."""
     assert names(text) == expected
+
+
+@pytest.mark.parametrize("text", ["", " ", ",", "none,reader_a", "reader_a,none"])
+def test_names_refuses_a_readers_argument_that_names_no_role(text: str) -> None:
+    """An empty readers argument, or `none` beside a role, is a mistake in what Terraform
+    wrote; reading it as no readers would take every reader's access away."""
+    with pytest.raises(ValueError, match="must name the reader roles, separated by commas"):
+        names(text)
 
 
 def test_check_keep_refuses_a_list_without_the_load_own_table() -> None:
@@ -363,36 +429,81 @@ def test_grantee_writes_public_as_the_keyword() -> None:
     assert grantee("reader_a") == '"reader_a"'
 
 
+def fake_database(
+    monkeypatch: pytest.MonkeyPatch, holding: dict[str, list[tuple[str | None, ...]]]
+) -> list[str]:
+    """Replace the load's SQL calls with ones that record each statement and answer queries:
+    whether the table exists, and who holds its `SELECT` or the schema's `USAGE`."""
+    statements: list[str] = []
+
+    def query(connection: Any, sql: str) -> list[tuple[str | None, ...]]:
+        kind = "exists" if "IS NOT NULL" in sql else "schema" if "pg_namespace" in sql else "table"
+        statements.append("query " + kind)
+        return holding[kind]
+
+    monkeypatch.setattr(load_module, "query", query)
+    monkeypatch.setattr(load_module, "execute", lambda connection, sql: statements.append(sql))
+    return statements
+
+
 def test_grant_readers_takes_the_schema_lock_before_changing_the_schema(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two loads into one schema never change its rights at once: each takes the schema's
-    advisory lock before it reads or changes them. PUBLIC is revoked as the keyword."""
-    statements: list[str] = []
-    holding = {"table": [("old_reader",), ("PUBLIC",)], "schema": [("PUBLIC",)]}
-
-    def query(connection: Any, sql: str) -> list[tuple[str | None, ...]]:
-        statements.append("query " + ("schema" if "pg_namespace" in sql else "table"))
-        return holding["schema" if "pg_namespace" in sql else "table"]  # type: ignore[return-value]
-
-    monkeypatch.setattr(load_module, "query", query)
-    monkeypatch.setattr(load_module, "execute", lambda connection, sql: statements.append(sql))
+    advisory lock before it reads or changes them. Unlisted roles lose their rights first;
+    PUBLIC is revoked as the keyword."""
+    holding: dict[str, list[tuple[str | None, ...]]] = {
+        "exists": [("t",)],
+        "table": [("old_reader",), ("PUBLIC",)],
+        "schema": [("PUBLIC",)],
+    }
+    statements = fake_database(monkeypatch, holding)
 
     grant_readers(None, "serving_dev", "daily", ["reader_a"])
 
     assert statements == [
+        "query exists",
         "query table",
         'REVOKE SELECT ON "serving_dev"."daily" FROM PUBLIC',
         'REVOKE SELECT ON "serving_dev"."daily" FROM "old_reader"',
-        'GRANT SELECT ON "serving_dev"."daily" TO "reader_a"',
         grants_lock_sql("serving_dev"),
         "query schema",
         'REVOKE USAGE ON SCHEMA "serving_dev" FROM PUBLIC',
+        "query table",
+        'GRANT SELECT ON "serving_dev"."daily" TO "reader_a"',
+        "query schema",
         'GRANT USAGE ON SCHEMA "serving_dev" TO "reader_a"',
     ]
     assert grants_lock_sql("serving_dev") == (
         "SELECT pg_advisory_xact_lock(hashtext('load grants on schema serving_dev'))"
     )
+
+
+def test_revoke_unlisted_leaves_a_missing_table_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before the first run builds the table, only the schema's rights can be taken away."""
+    holding: dict[str, list[tuple[str | None, ...]]] = {
+        "exists": [("f",)],
+        "table": [],
+        "schema": [("old_reader",)],
+    }
+    statements = fake_database(monkeypatch, holding)
+
+    load_module.revoke_unlisted(None, "serving_dev", "daily", [])
+
+    assert statements == [
+        "query exists",
+        grants_lock_sql("serving_dev"),
+        "query schema",
+        'REVOKE USAGE ON SCHEMA "serving_dev" FROM "old_reader"',
+    ]
+
+
+def test_check_schema_owner_refuses_a_schema_another_role_owns() -> None:
+    """Only a schema's owner can change its rights; anyone else gets a warning, not an error,
+    so the load refuses a schema it doesn't own, naming both roles."""
+    check_schema_owner("serving_dev", "load_dev", "load_dev")
+    with pytest.raises(ValueError, match="serving_dev is owned by admin, not by this load's"):
+        check_schema_owner("serving_dev", "admin", "load_dev")
 
 
 # --- the entry scripts --------------------------------------------------------------------
@@ -402,12 +513,305 @@ def test_grant_readers_takes_the_schema_lock_before_changing_the_schema(
     "entry", [kpi_daily_sales, kpi_channel_performance, kpi_return_rate], ids=lambda m: m.__name__
 )
 def test_each_entry_script_names_a_loadable_table(entry: Any) -> None:
-    """Each load's table name fits beside its staging and new tables, and its StructType holds
-    its date column, as part of a primary key."""
+    """Each load's table name fits beside its staging and new tables, doesn't end as a name
+    the load gives its own tables and keys, and its StructType holds its date column, as part
+    of a primary key."""
     load: Load = entry.LOAD
     assert load.table == load.contract
     assert len(load.table) <= 54
+    for ending in (STAGING_SUFFIX, NEW_SUFFIX, KEY_SUFFIX, NEW_KEY_SUFFIX):
+        assert not load.table.endswith(ending)
     assert load.partition_column in load.schema.fieldNames()
     key = [field for field in load.schema.fields if field.metadata.get("primaryKey")]
     assert key
     assert load.partition_column in [field.name for field in key]
+
+
+# --- folders written before a change to the contract's columns ---------------------------
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (IntegerType(), IntegerType()),
+        (ByteType(), ShortType()),
+        (ShortType(), IntegerType()),
+        (IntegerType(), LongType()),
+        (ByteType(), LongType()),
+        (IntegerType(), DecimalType(10, 0)),
+        (IntegerType(), DecimalType(12, 2)),
+        (LongType(), DecimalType(19, 0)),
+        (DecimalType(12, 2), DecimalType(14, 2)),
+        (DecimalType(12, 2), DecimalType(13, 3)),
+        (FloatType(), DoubleType()),
+    ],
+)
+def test_converts_exactly_takes_the_widenings_that_keep_every_value(
+    old: DataType, new: DataType
+) -> None:
+    """A wider whole number, a decimal with as many digits on either side of its point, a
+    double for a float: every value of the old type is one of the new."""
+    assert converts_exactly(old, new)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (LongType(), IntegerType()),
+        (IntegerType(), ShortType()),
+        (IntegerType(), DecimalType(9, 0)),
+        (IntegerType(), DecimalType(11, 2)),
+        (DecimalType(12, 2), DecimalType(12, 3)),
+        (DecimalType(12, 2), DecimalType(12, 1)),
+        (DoubleType(), FloatType()),
+        (LongType(), DoubleType()),
+        (IntegerType(), StringType()),
+        (StringType(), IntegerType()),
+        (DateType(), StringType()),
+    ],
+)
+def test_converts_exactly_refuses_a_change_that_may_alter_a_value(
+    old: DataType, new: DataType
+) -> None:
+    """A narrower type, a decimal losing digits, or a change of kind may change a value."""
+    assert not converts_exactly(old, new)
+
+
+def test_named_dates_names_the_first_few_and_counts_them() -> None:
+    """An error names at most five folders, then how many there are."""
+    assert named_dates(["2026-01-01"]) == "2026-01-01 (1 folder)"
+    days = [f"2026-01-0{day}" for day in range(1, 8)]
+    assert named_dates(days) == (
+        "2026-01-01, 2026-01-02, 2026-01-03, 2026-01-04, 2026-01-05, ... (7 folders)"
+    )
+
+
+def test_check_dataset_refuses_a_missing_folder_only_when_the_table_exists() -> None:
+    """A dataset no job has written yet gets an empty table; a missing folder behind a table
+    that exists means a wrong path, which a rebuild would turn into an empty table."""
+    check_dataset("s3://processed/daily/", found=False, table_found=False, table="s.daily")
+    check_dataset("s3://processed/daily/", found=True, table_found=True, table="s.daily")
+    with pytest.raises(ValueError, match="s3://processed/daily/ doesn't exist, but the table"):
+        check_dataset("s3://processed/daily/", found=False, table_found=True, table="s.daily")
+
+
+OLD_LAYOUT = StructType(
+    [
+        StructField("order_date", DateType()),
+        StructField("orders", IntegerType()),
+        StructField("dropped", StringType()),
+    ]
+)
+
+
+def write_folder(spark: SparkSession, root: Path, layout: StructType, rows: list[Row]) -> None:
+    """Write rows in a layout, partitioned by order_date, as an ETL job's run wrote them."""
+    frame = spark.createDataFrame([row.asDict() for row in rows], layout)
+    frame.write.mode("append").partitionBy("order_date").parquet(str(root))
+
+
+def test_read_rows_turns_older_folders_into_the_contract_columns(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    """After the contract dropped a column, widened `orders` to bigint and added an optional
+    `gmv_eur`, folders written before and after the change load together: the dropped column
+    is left out, `orders` converted and `gmv_eur` null in the older folder. Nothing is
+    written to the folders."""
+    write_folder(
+        spark,
+        tmp_path,
+        OLD_LAYOUT,
+        [Row(order_date=date(2026, 11, 1), orders=3, dropped="x")],
+    )
+    contract = StructType(
+        [
+            StructField("order_date", DateType(), nullable=False, metadata={"primaryKey": True}),
+            StructField("orders", LongType(), nullable=False),
+            StructField("gmv_eur", DecimalType(12, 2), nullable=True),
+        ]
+    )
+    write_folder(
+        spark,
+        tmp_path,
+        contract,
+        [Row(order_date=date(2026, 11, 2), orders=4, gmv_eur=Decimal("9.50"))],
+    )
+    load = Load(contract="daily", table="daily", schema=contract, partition_column="order_date")
+    before = sorted(path.name for path in tmp_path.rglob("*"))
+
+    rows = read_rows(spark, load, str(tmp_path), ["2026-11-01", "2026-11-02"])
+
+    assert rows.columns == ["order_date", "orders", "gmv_eur"]
+    assert [field.dataType for field in rows.schema.fields] == [
+        DateType(),
+        LongType(),
+        DecimalType(12, 2),
+    ]
+    assert sorted(rows.collect()) == [
+        Row(order_date=date(2026, 11, 1), orders=3, gmv_eur=None),
+        Row(order_date=date(2026, 11, 2), orders=4, gmv_eur=Decimal("9.50")),
+    ]
+    assert sorted(path.name for path in tmp_path.rglob("*")) == before
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        (
+            StructField("units", IntegerType(), nullable=False),
+            "were written without the column units, which the contract now makes required",
+        ),
+        (
+            StructField("orders", ShortType(), nullable=False),
+            "were written with the column orders as int, which doesn't convert to the "
+            "contract's smallint",
+        ),
+    ],
+    ids=["new required column", "narrowed type"],
+)
+def test_read_rows_refuses_older_folders_the_contract_cannot_hold(
+    spark: SparkSession, tmp_path: Path, field: StructField, message: str
+) -> None:
+    """A required column the older folders lack, or a type their values may not fit, can't be
+    loaded: the error names the column and the folders."""
+    write_folder(
+        spark,
+        tmp_path,
+        OLD_LAYOUT,
+        [Row(order_date=date(2026, 11, 1), orders=3, dropped="x")],
+    )
+    fields = [StructField("order_date", DateType(), nullable=False), field]
+    if field.name != "orders":
+        fields.insert(1, StructField("orders", IntegerType(), nullable=False))
+    load = Load(
+        contract="daily", table="daily", schema=StructType(fields), partition_column="order_date"
+    )
+
+    with pytest.raises(ValueError, match=message + ".*") as raised:
+        read_rows(spark, load, str(tmp_path), ["2026-11-01"])
+
+    assert "The folders 2026-11-01 (1 folder)" in str(raised.value)
+
+
+def test_read_rows_keeps_the_values_of_a_file_put_by_hand_in_another_layout(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    """A folder the job wrote in the old layout, beside a file put there by hand in the
+    contract's layout: the folder's layout merges every file's columns, so the later file's
+    value of the new column is kept, not read as null."""
+    old = StructType([StructField("order_date", DateType()), StructField("orders", IntegerType())])
+    contract = StructType(
+        [
+            StructField("order_date", DateType(), nullable=False, metadata={"primaryKey": True}),
+            StructField("orders", IntegerType(), nullable=False),
+            StructField("gmv_eur", DecimalType(12, 2), nullable=True),
+        ]
+    )
+    write_folder(spark, tmp_path, old, [Row(order_date=date(2026, 11, 1), orders=1)])
+    write_folder(
+        spark,
+        tmp_path,
+        contract,
+        [Row(order_date=date(2026, 11, 1), orders=2, gmv_eur=Decimal("5.00"))],
+    )
+    load = Load(contract="daily", table="daily", schema=contract, partition_column="order_date")
+
+    rows = read_rows(spark, load, str(tmp_path), ["2026-11-01"])
+
+    assert sorted(rows.collect()) == [
+        Row(order_date=date(2026, 11, 1), orders=1, gmv_eur=None),
+        Row(order_date=date(2026, 11, 1), orders=2, gmv_eur=Decimal("5.00")),
+    ]
+
+
+class FakeConnection:
+    """A JDBC connection that records how the load uses its transactions."""
+
+    def __init__(self, statements: list[str]) -> None:
+        self.statements = statements
+
+    def setAutoCommit(self, value: bool) -> None:  # noqa: N802 -- JDBC's name
+        self.statements.append(f"autocommit {value}")
+
+    def commit(self) -> None:
+        self.statements.append("commit")
+
+    def rollback(self) -> None:
+        self.statements.append("rollback")
+
+
+def fake_prepare_database(
+    monkeypatch: pytest.MonkeyPatch, owner: str, roles: list[str]
+) -> list[str]:
+    """Replace prepare's SQL calls: the schema's owner, the login `load_dev`, the roles that
+    exist, the table existing, no role holding any right."""
+    statements: list[str] = []
+
+    def query(connection: Any, sql: str) -> list[tuple[str | None, ...]]:
+        if "pg_get_userbyid" in sql:
+            statements.append("query owner")
+            return [(owner, "load_dev")]
+        if "pg_roles WHERE rolname IN" in sql:
+            statements.append("query roles")
+            return [(role,) for role in roles]
+        if "IS NOT NULL" in sql:
+            statements.append("query exists")
+            return [("t",)]
+        statements.append("query holders")
+        return []
+
+    monkeypatch.setattr(load_module, "query", query)
+    monkeypatch.setattr(load_module, "execute", lambda connection, sql: statements.append(sql))
+    return statements
+
+
+def test_prepare_creates_the_schema_and_takes_rights_away_under_the_lock_then_commits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The schema's lock is taken inside the transaction, before CREATE SCHEMA, so it holds
+    until the schema is committed; the rights are taken away in the same transaction, which
+    commits before the reader roles are checked."""
+    statements = fake_prepare_database(monkeypatch, "load_dev", ["reader_a"])
+
+    load_module.prepare(FakeConnection(statements), "serving_dev", LOAD, ["reader_a"])
+
+    lock = grants_lock_sql("serving_dev")
+    assert statements[:4] == [
+        "autocommit False",
+        lock,
+        'CREATE SCHEMA IF NOT EXISTS "serving_dev"',
+        "query owner",
+    ]
+    commit = statements.index("commit")
+    assert statements.index("query exists") < commit < statements.index("query roles")
+    assert statements[-2:] == [
+        'DROP TABLE IF EXISTS "serving_dev"."daily__staging"',
+        'DROP TABLE IF EXISTS "serving_dev"."daily__new"',
+    ]
+
+
+def test_prepare_rolls_back_when_another_role_owns_the_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A schema another role owns fails the run before any right is touched, and the
+    transaction is rolled back."""
+    statements = fake_prepare_database(monkeypatch, "admin", ["reader_a"])
+
+    with pytest.raises(ValueError, match="is owned by admin"):
+        load_module.prepare(FakeConnection(statements), "serving_dev", LOAD, ["reader_a"])
+
+    assert "rollback" in statements and "commit" not in statements
+    assert not any(sql.startswith("REVOKE") for sql in statements)
+
+
+def test_prepare_commits_the_rights_taken_away_before_refusing_an_unknown_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader role that doesn't exist fails the run after the rights of the roles no longer
+    listed have been taken away and committed."""
+    statements = fake_prepare_database(monkeypatch, "load_dev", ["reader_a"])
+
+    with pytest.raises(ValueError, match="don't exist in the database: nobody"):
+        load_module.prepare(FakeConnection(statements), "serving_dev", LOAD, ["nobody", "reader_a"])
+
+    assert "commit" in statements and "rollback" not in statements

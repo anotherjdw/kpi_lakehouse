@@ -52,3 +52,27 @@ variable "extract_object_arns" {
   type        = list(string)
   default     = []
 }
+
+variable "load_database_logins" {
+  description = "The database users the loads log in as, as rds-db:connect resources (module.load.database_logins). The load role exists only when there is one."
+  type        = list(string)
+  default     = []
+}
+
+variable "load_bucket_arns" {
+  description = "The buckets holding the loaded outputs, which the loads list (module.load.bucket_arns)."
+  type        = list(string)
+  default     = []
+}
+
+variable "load_read_object_arns" {
+  description = "The S3 objects the loads read: each loaded output's folder (module.load.read_object_arns)."
+  type        = list(string)
+  default     = []
+}
+
+variable "load_state_object_arns" {
+  description = "The watermark files the loads read, write and delete, with their folder markers (module.load.state_object_arns)."
+  type        = list(string)
+  default     = []
+}

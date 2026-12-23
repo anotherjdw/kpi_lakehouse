@@ -135,6 +135,11 @@ there, so an extract logging in as a user the last apply didn't see fails at its
 Apply the environment from a checkout that holds the change before its extracts run; the plan
 shows the user being added to the boundary.
 
+The same holds for a new database user in `src/kpi_lakehouse/destination_servers.yaml`, the
+login the loads of an environment write with: apply the environment before its loads run. The
+plan stops, before any IAM changes, when one user is named in both files for an environment,
+since a load's login writes and no extract may log in as it.
+
 ## Notes
 
 - **Every trust policy accepts both forms GitHub uses to name the repository.** Depending

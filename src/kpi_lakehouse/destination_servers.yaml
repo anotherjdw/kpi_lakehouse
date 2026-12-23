@@ -16,15 +16,12 @@ servers:
     worker_type: null
     number_of_workers: null
 
-    # An environment without an entry gets no loads. Each entry names the Aurora cluster (its
-    # identifier, in this account and region), the database, this environment's own login for
-    # its loads (logging in with IAM; a new login needs the bootstrap applied again), its own
-    # schema, which the load creates, and the database roles that may read the tables (a group
-    # that logins are members of, or a login itself), e.g.:
-    #   dev:
-    #     cluster: shop-sim
-    #     database: shop
-    #     user: load_dev
-    #     schema: serving_dev
-    #     readers: []
-    environments: {}
+    environments:                  # an environment without an entry gets no loads
+      dev:
+        cluster: shop-sim          # the Aurora cluster's identifier, in this account and region
+        database: shop
+        user: load_dev             # a login for this environment's loads only, logging in with
+                                   # IAM; a new login needs the bootstrap applied again
+        schema: serving_dev        # this environment's own schema; the load creates it
+        readers: []                # the database roles that may read the tables: a group that
+                                   # logins are members of, or a login itself

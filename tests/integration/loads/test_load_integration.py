@@ -10,6 +10,7 @@ import dataclasses
 import threading
 import time
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pg8000.native
@@ -17,6 +18,7 @@ import pytest
 from pyspark.sql import Row
 from pyspark.sql.types import (
     DateType,
+    DecimalType,
     IntegerType,
     StructField,
     StructType,
@@ -31,10 +33,12 @@ from tests.fixtures.kpi_daily_sales import expected as daily_expected
 from tests.fixtures.kpi_return_rate import expected as return_expected
 from tests.integration.loads.conftest import (
     DB_NAME,
+    LOGIN,
     SCHEMA,
     Background,
     Loads,
     admin,
+    as_login,
     table_names,
     table_rows,
     wait_for_lock_waits,
@@ -44,14 +48,10 @@ DAILY = kpi_daily_sales.LOAD
 CHANNEL = kpi_channel_performance.LOAD
 RETURNS = kpi_return_rate.LOAD
 
-# Each job's reviewed output rows. kpi_channel_performance's include rows without a channel,
-# which its key can't hold until its contract makes mkt_channel required (the Serving spec's
-# P0); those rows are left out here, and `test_a_null_key_value_fails_the_rebuild` uses them.
+# Each job's reviewed output rows.
 OUTPUT_ROWS: dict[str, list[Row]] = {
     DAILY.table: daily_expected.CREATE_CANCELLATION_RATE_COLUMN_ROWS,
-    CHANNEL.table: [
-        row for row in channel_expected.CREATE_RETURN_ON_AD_SPEND_ROWS if row["mkt_channel"]
-    ],
+    CHANNEL.table: channel_expected.CREATE_RETURN_ON_AD_SPEND_ROWS,
     RETURNS.table: return_expected.CREATE_IS_FINAL_COLUMN_ROWS,
 }
 
@@ -363,10 +363,13 @@ def test_a_null_key_value_fails_the_rebuild_and_switches_nothing(
     loads: Loads, serving: pg8000.native.Connection
 ) -> None:
     """A key column holding a null can't take the primary key, so the rebuild fails before
-    its switch: no table appears, and nothing is saved."""
-    rows = channel_expected.CREATE_RETURN_ON_AD_SPEND_ROWS
-    assert any(row["mkt_channel"] is None for row in rows)
-    loads.write_output(CHANNEL, rows, WRITTEN)
+    its switch: no table appears, and nothing is saved. The job's write() refuses such a row,
+    so it is written here with every column optional, as a file put there by hand could be."""
+    rows = OUTPUT_ROWS[CHANNEL.table]
+    without_channel = Row(**{**rows[0].asDict(), "mkt_channel": None})
+    optional = StructType([StructField(f.name, f.dataType, True) for f in CHANNEL.schema.fields])
+    by_hand = dataclasses.replace(CHANNEL, schema=optional)
+    loads.write_output(by_hand, [*rows, without_channel], WRITTEN)
 
     with pytest.raises(Exception, match="null"):
         loads.run(CHANNEL, FIRST_RUN)
@@ -764,3 +767,215 @@ def test_decimal_values_keep_their_scale(loads: Loads, serving: pg8000.native.Co
     refunds = [row["net_refunds_eur"] for row in table_rows(serving, RETURNS.table)]
     assert refunds
     assert all(value.as_tuple().exponent == -2 for value in refunds)
+
+
+# --- folders written before a change to the contract's columns ---------------------------
+
+
+def with_new_column(load: Load, field: StructField) -> Load:
+    """The load as it is after its contract gained one column, at the end."""
+    return dataclasses.replace(load, schema=StructType([*load.schema.fields, field]))
+
+
+def test_a_rebuild_loads_older_folders_without_a_column_the_contract_added(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """After the contract gains an optional column, the job rewrites only its latest folder;
+    the rebuild still loads every folder, with the new column null in the older ones."""
+    rows = written_daily_rows()
+    loads.write_output(DAILY, rows, WRITTEN)
+    loads.run(DAILY, FIRST_RUN)
+    changed = with_new_column(DAILY, StructField("returns_eur", DecimalType(12, 2), True))
+    latest = max(rows, key=lambda row: row["order_date"])
+    rewritten = Row(**latest.asDict(), returns_eur=Decimal("1.25"))
+    loads.write_output(changed, [rewritten], NEXT_WRITTEN)
+
+    record = loads.run(changed, NEXT_RUN)
+
+    assert record["status"] == "SUCCEEDED"
+    assert record["metrics"]["rebuilt"] is True
+    expected = [{**row.asDict(), "returns_eur": None} for row in rows if row is not latest] + [
+        rewritten.asDict()
+    ]
+    assert loaded(serving, DAILY.table) == sorted(expected, key=key)
+    assert comment(serving, DAILY.table) == table_comment(changed.schema)
+
+
+def test_a_new_required_column_the_older_folders_lack_fails_and_changes_nothing(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """A required column the older folders were written without can't be loaded: the run
+    fails in its read step, naming the column and the folders, and the table, its comment
+    and the watermark stay as they were."""
+    rows = written_daily_rows()
+    loads.write_output(DAILY, rows, WRITTEN)
+    loads.run(DAILY, FIRST_RUN)
+    changed = with_new_column(DAILY, StructField("units_shipped", IntegerType(), False))
+    latest = max(rows, key=lambda row: row["order_date"])
+    loads.write_output(changed, [Row(**latest.asDict(), units_shipped=1)], NEXT_WRITTEN)
+
+    with pytest.raises(ValueError, match="without the column units_shipped, which the contract"):
+        loads.run(changed, NEXT_RUN)
+
+    assert loads.records[-1]["phase"] == "read"
+    assert loaded(serving, DAILY.table) == rows_of(rows)
+    assert comment(serving, DAILY.table) == table_comment(DAILY.schema)
+    assert loads.watermark(DAILY) == "2026-12-04T06:28:00.000000Z"
+
+
+# --- readers, the schema and the dataset's folder ----------------------------------------
+
+
+def test_a_reader_taken_off_the_list_loses_access_even_when_the_run_fails(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """The prepare step takes a de-listed reader's rights away, so a run that fails later
+    (here: two rows of one date, which the primary key refuses) still takes them."""
+    rows = written_daily_rows()
+    loads.write_output(DAILY, rows, WRITTEN)
+    loads.run(DAILY, FIRST_RUN, readers=["reader_a", "reader_b"])
+    first = rows[0]
+    duplicate = Row(**{**first.asDict(), "orders": first["orders"] + 1})
+    loads.write_output(DAILY, [first, duplicate], NEXT_WRITTEN)
+
+    with pytest.raises(Exception, match="duplicate key"):
+        loads.run(DAILY, NEXT_RUN, readers=["reader_a"])
+
+    assert loads.records[-1]["phase"] == "write"
+    assert can_read(serving, "reader_b", DAILY.table) == (False, False)
+    assert can_read(serving, "reader_a", DAILY.table) == (True, True)
+
+
+def test_a_missing_dataset_folder_behind_a_table_fails_and_changes_nothing(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """A table that exists was loaded from its folder, so a missing folder means a wrong
+    --INPUT_PATH: the run fails in its read step instead of rebuilding the table empty."""
+    rows = written_daily_rows()
+    loads.write_output(DAILY, rows, WRITTEN)
+    loads.run(DAILY, FIRST_RUN)
+    loads.state(DAILY).unlink()
+    loads.dataset(DAILY).rename(loads.dataset(DAILY).with_name("elsewhere"))
+
+    with pytest.raises(ValueError, match="doesn't exist, but the table serving_test.kpi_daily"):
+        loads.run(DAILY, NEXT_RUN)
+
+    assert loads.records[-1]["phase"] == "read"
+    assert loaded(serving, DAILY.table) == rows_of(rows)
+
+
+def test_a_load_waits_for_another_creating_the_schema_and_succeeds(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """Two loads whose first runs reach a missing schema at once: the second waits for the
+    schema's lock, held by the first while it creates the schema, then finds it there, instead
+    of failing on Postgres's unique index."""
+    holding = threading.Event()
+    other = as_login(loads.server)
+
+    def another_load_creating_the_schema() -> None:
+        other.run("BEGIN")
+        other.run(load_module.grants_lock_sql(SCHEMA))
+        other.run(f"CREATE SCHEMA {SCHEMA}")
+        holding.set()
+        watcher = admin(loads.server, DB_NAME)
+        try:
+            deadline = time.monotonic() + 60
+            while not watcher.run("SELECT count(*) FROM pg_locks WHERE NOT granted")[0][0]:
+                if time.monotonic() > deadline:
+                    raise TimeoutError("the load never waited for the schema")
+                time.sleep(0.05)
+        finally:
+            watcher.close()
+        other.run("COMMIT")
+
+    background = Background(another_load_creating_the_schema)
+    try:
+        assert holding.wait(60)
+        loads.write_output(DAILY, written_daily_rows(), WRITTEN)
+
+        record = loads.run(DAILY, FIRST_RUN)
+    finally:
+        background.join()
+        other.close()
+
+    assert record["status"] == "SUCCEEDED"
+    assert table_names(serving) == [DAILY.table]
+
+
+def test_a_schema_another_role_owns_fails_before_anything_changes(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """A schema an admin made ahead of the load can't have its rights changed by the load,
+    which Postgres reports only as a warning, so the run fails in its prepare step, naming the
+    owner and the login."""
+    serving.run(f"CREATE SCHEMA {SCHEMA}")
+    serving.run(f"GRANT CREATE, USAGE ON SCHEMA {SCHEMA} TO {LOGIN}")
+    loads.write_output(DAILY, written_daily_rows(), WRITTEN)
+
+    with pytest.raises(ValueError, match=f"is owned by .*, not by this load's login {LOGIN}"):
+        loads.run(DAILY, FIRST_RUN, readers=["reader_a"])
+
+    assert loads.records[-1]["phase"] == "prepare"
+    assert table_names(serving) == []
+
+
+def test_a_keep_list_that_loses_the_load_own_table_during_the_run_drops_nothing(
+    loads: Loads, serving: pg8000.native.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The clean-up checks the keep list it reads again: one that no longer holds the load's
+    own table is wrong, and would drop every other load's table, so the run fails there and
+    drops nothing."""
+    for load in (DAILY, RETURNS):
+        loads.write_output(load, OUTPUT_ROWS[load.table], WRITTEN)
+        loads.run(load, FIRST_RUN, keep=[DAILY.table, RETURNS.table])
+    first = written_daily_rows()[0]
+    loads.write_output(DAILY, [Row(**{**first.asDict(), "orders": 1})], NEXT_WRITTEN)
+    replace_dates = load_module.replace_dates
+
+    def and_a_wrong_list_meanwhile(*args: Any) -> None:
+        replace_dates(*args)
+        loads.write_keep([RETURNS.table])
+
+    monkeypatch.setattr(load_module, "replace_dates", and_a_wrong_list_meanwhile)
+    lines_before = len(loads.dropped_lines)
+
+    with pytest.raises(ValueError, match="doesn't hold this load's own table"):
+        loads.run(DAILY, NEXT_RUN, keep=[DAILY.table, RETURNS.table])
+
+    assert loads.records[-1]["phase"] == "clean_up"
+    assert {DAILY.table, RETURNS.table} <= set(table_names(serving))
+    assert len(loads.dropped_lines) == lines_before
+
+
+def test_a_reader_taken_off_the_list_loses_access_when_its_replacement_doesnt_exist_yet(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """Renaming a reader role in the list before the database's owner creates the new one
+    fails every run on the unknown role, but the old role has lost its rights all the same."""
+    loads.write_output(DAILY, written_daily_rows(), WRITTEN)
+    loads.run(DAILY, FIRST_RUN, readers=["reader_a", "reader_b"])
+
+    with pytest.raises(ValueError, match="don't exist in the database: reader_c"):
+        loads.run(DAILY, NEXT_RUN, readers=["reader_a", "reader_c"])
+
+    assert loads.records[-1]["phase"] == "prepare"
+    assert can_read(serving, "reader_b", DAILY.table) == (False, False)
+    assert can_read(serving, "reader_a", DAILY.table) == (True, True)
+
+
+def test_a_run_that_loads_dates_grants_a_newly_listed_reader(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """A run that loads a rewritten folder grants a reader added to the list inside the
+    transaction that replaces the dates."""
+    rows = written_daily_rows()
+    loads.write_output(DAILY, rows, WRITTEN)
+    loads.run(DAILY, FIRST_RUN, readers=["reader_a"])
+    loads.write_output(DAILY, [Row(**{**rows[0].asDict(), "orders": 1})], NEXT_WRITTEN)
+
+    record = loads.run(DAILY, NEXT_RUN, readers=["reader_a", "reader_b"])
+
+    assert record["metrics"]["dates_loaded"] != []
+    assert record["metrics"]["rebuilt"] is False
+    assert can_read(serving, "reader_b", DAILY.table) == (True, True)

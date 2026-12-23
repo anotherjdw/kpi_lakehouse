@@ -82,6 +82,49 @@ locals {
   ])))
   has_extracts = length(local.extract_db_users) > 0
 
+  # The database users this environment's loads log in as: every `user` under this environment
+  # in destination_servers.yaml, read beside source_servers.yaml when an admin applies this
+  # root. The boundary lets a role log in as these users too, and the load role's own policy
+  # names only these. A load's login writes, so it must never also be an extract's login, or
+  # the extract role could log in as a writer: the boundary's precondition refuses a user named
+  # in both files.
+  # The boundary's database logins name each user with a wildcard for the cluster, so no
+  # environment may name a load login another environment names either, and every user must be
+  # a plain database user name, with no IAM wildcard in it: the boundary's preconditions refuse
+  # anything else before IAM changes. A file this reading can't take, whatever its shape, reads
+  # as no users here, and the precondition refuses it too.
+  destination_servers_file = "${path.module}/../../../src/kpi_lakehouse/destination_servers.yaml"
+  destination_servers_doc = try(yamldecode(
+    fileexists(local.destination_servers_file) ? file(local.destination_servers_file) : "servers: {}"
+  ), null)
+  # Each environment's load users, null when any part of the file isn't the shape read here,
+  # inside the one try, so that Terraform's own error never comes before the precondition's.
+  load_db_users_by_environment = try({
+    for environment in distinct(flatten([
+      for name, server in local.destination_servers_doc.servers : keys(server.environments)
+    ])) :
+    environment => sort(distinct([
+      for name, server in local.destination_servers_doc.servers :
+      tostring(server.environments[environment].user) if contains(keys(server.environments), environment)
+    ]))
+  }, null)
+  destination_servers_ok = (
+    can(keys(local.destination_servers_doc.servers)) && local.load_db_users_by_environment != null
+  )
+  load_db_users = local.destination_servers_ok ? lookup(local.load_db_users_by_environment, var.environment, []) : []
+  other_load_db_users = local.destination_servers_ok ? sort(distinct(flatten([
+    for environment, users in local.load_db_users_by_environment : users if environment != var.environment
+  ]))) : []
+  has_loads       = length(local.load_db_users) > 0
+  shared_db_users = sort(setintersection(local.extract_db_users, local.load_db_users))
+  borrowed_db_users = sort(setintersection(
+    concat(local.extract_db_users, local.load_db_users), local.other_load_db_users
+  ))
+
+  # The schemas' keep lists, which the main stack's Terraform writes into the scripts bucket
+  # (modules/load): the tables of every load into each schema.
+  load_keep_lists = "arn:aws:s3:::${local.scripts_bucket}/_load_keep/*"
+
   # The CI roles themselves, which this root manages. The deploy role's IAM permissions cover
   # every role named with the prefix, so without a deny it could rewrite its own policy.
   cicd_roles = "arn:aws:iam::${local.account_id}:role/${local.name_prefix}-cicd-*"
@@ -285,13 +328,14 @@ data "aws_iam_policy_document" "plan_permissions" {
 
   # Read-only means settings, never data. This role is assumed from any branch: prod's on
   # pull requests, dev's by any job bound to the dev Environment. So it reads no object but
-  # the state, and no Glue connection, whose settings can hold a password, but the Glue
+  # the state and the loads' keep lists, which the main stack manages and which hold only
+  # table names, and no Glue connection, whose settings can hold a password, but the Glue
   # extracts' NETWORK connections, which hold none.
   statement {
     sid           = "NoDataReads"
     effect        = "Deny"
     actions       = ["s3:GetObject", "s3:GetObjectVersion"]
-    not_resources = [local.state_objects_arn]
+    not_resources = [local.state_objects_arn, local.load_keep_lists]
   }
 
   # Reading one connection needs both the catalog and the connection, so the catalog is left
@@ -383,6 +427,15 @@ data "aws_iam_policy_document" "deploy_permissions" {
       local.project_buckets,
       "${local.project_buckets}/*",
     ]
+  }
+
+  # Every bucket is versioned, and Terraform deletes an object it manages by deleting each of
+  # its versions: the keep list of a schema whose last load goes (modules/load). Only those.
+  statement {
+    sid       = "DeleteLoadKeepListVersions"
+    effect    = "Allow"
+    actions   = ["s3:DeleteObjectVersion"]
+    resources = [local.load_keep_lists]
   }
 
   statement {
@@ -1259,8 +1312,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "billing" {
 # ---------------------------------------------------------------------------
 
 # The most any role of the main stack may do in this environment, whatever policies it is
-# given: the Glue role, and the extract role where source_servers.yaml names a database user
-# (modules/iam).
+# given: the Glue role, the extract role where source_servers.yaml names a database user, and
+# the load role where destination_servers.yaml does (modules/iam).
 # The deploy role may create or change those roles only while they carry this boundary, so a
 # branch's Terraform applied to dev, or a branch's job code run there, can't reach prod.
 # It allows what those roles need, on this environment's resources only.
@@ -1393,12 +1446,25 @@ data "aws_iam_policy_document" "boundary" {
     }
   }
 
-  # Glue places an extract's workers in the database's network with the job's role: it creates
-  # and deletes their network interfaces in the connection's subnet, checks the subnet's route to
-  # S3, and tags what it creates. These are the network actions of AWSGlueServiceRole, which the
-  # extract role carries.
+  # The loads (modules/load in the main stack), only in an environment that
+  # destination_servers.yaml names a database user for (local.load_db_users): the login as those
+  # users and no other, on any cluster in the account.
   dynamic "statement" {
-    for_each = local.has_extracts ? [1] : []
+    for_each = local.has_loads ? [1] : []
+    content {
+      sid       = "LoadDatabaseLogin"
+      effect    = "Allow"
+      actions   = ["rds-db:connect"]
+      resources = [for user in local.load_db_users : "arn:aws:rds-db:*:${local.account_id}:dbuser:*/${user}"]
+    }
+  }
+
+  # Glue places an extract's or a load's workers in the database's network with the job's role:
+  # it creates and deletes their network interfaces in the connection's subnet, checks the
+  # subnet's route to S3, and tags what it creates. These are the network actions of
+  # AWSGlueServiceRole, which the extract and load roles carry.
+  dynamic "statement" {
+    for_each = local.has_extracts || local.has_loads ? [1] : []
     content {
       sid    = "ExtractNetworkInterfaces"
       effect = "Allow"
@@ -1417,7 +1483,7 @@ data "aws_iam_policy_document" "boundary" {
   }
 
   dynamic "statement" {
-    for_each = local.has_extracts ? [1] : []
+    for_each = local.has_extracts || local.has_loads ? [1] : []
     content {
       sid     = "ExtractNetworkInterfaceTags"
       effect  = "Allow"
@@ -1442,9 +1508,10 @@ data "aws_iam_policy_document" "boundary" {
     }
   }
 
-  # Glue reads a job's connection with the job's role when a run starts: the extracts' only.
+  # Glue reads a job's connection with the job's role when a run starts: the extracts' only,
+  # which the loads into a cluster the extracts read use too.
   dynamic "statement" {
-    for_each = local.has_extracts ? [1] : []
+    for_each = local.has_extracts || local.has_loads ? [1] : []
     content {
       sid       = "ExtractConnections"
       effect    = "Allow"
@@ -1458,6 +1525,32 @@ resource "aws_iam_policy" "boundary" {
   name        = local.boundary_name
   description = "Permissions boundary of every role the ${local.name_prefix} main stack creates."
   policy      = data.aws_iam_policy_document.boundary.json
+
+  lifecycle {
+    precondition {
+      condition = local.destination_servers_ok && alltrue([
+        for user in local.load_db_users : can(regex("^[a-z_][a-z0-9_]{0,62}$", user))
+      ])
+      error_message = "destination_servers.yaml can't become the boundary's database logins: servers must be a map of servers (servers: {} for none), each server's environments a map of environments, and each user under this environment a database user name of lower-case letters, digits or _, starting with a letter or _, at most 63 characters. Fix the file, then plan again."
+    }
+
+    precondition {
+      condition = alltrue([
+        for user in local.extract_db_users : can(regex("^[a-z_][a-z0-9_]{0,62}$", user))
+      ])
+      error_message = "source_servers.yaml can't become the boundary's database logins: each user under ${var.environment} must be a database user name of lower-case letters, digits or _, starting with a letter or _, at most 63 characters. Fix the file, then plan again."
+    }
+
+    precondition {
+      condition     = length(local.borrowed_db_users) == 0
+      error_message = "${join(", ", local.borrowed_db_users)} is another environment's load login in destination_servers.yaml, and ${var.environment} names it too. The boundary lets a role log in as its users on any cluster, so ${var.environment} could write that environment's tables: give each environment's loads their own login, then plan again."
+    }
+
+    precondition {
+      condition     = length(local.shared_db_users) == 0
+      error_message = "${join(", ", local.shared_db_users)} is named in both source_servers.yaml and destination_servers.yaml for ${var.environment}. A load's login may write, so no extract may log in as it: give the loads their own login (load_${var.environment}), then plan again."
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------
