@@ -10,7 +10,7 @@ job:
   description: One row per session and event date, with its date key, landing marketing channel, customer version and whether it led to an order.
   # The review of this job's test data: null until you review it, then the line that
   # `make review JOB=fact_session` prints. No tool writes it.
-  review: "6a0d19792888"
+  review: "886529aa5100"
   glue:
     worker_type: G.1X
     number_of_workers: 2
@@ -75,7 +75,7 @@ job:
             type: boolean
             required: true
     - name: rename marketing channel
-      description: Rename first_mkt_channel to mkt_channel
+      description: Rename first_mkt_channel to mkt_channel and keep its values unchanged.
       inputs: [create converted customer flag]
       depends_on: [create converted customer flag]
       output:
@@ -84,4 +84,4 @@ job:
         columns:
           - name: mkt_channel
             type: string
-            required: false
+            required: true

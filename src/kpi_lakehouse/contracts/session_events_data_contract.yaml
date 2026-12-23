@@ -141,7 +141,7 @@ schema:
       - name: mkt_channel
         logicalType: string
         physicalType: string
-        required: false
+        required: true
         description: The marketing channel from which the customer entered the website.
         classification: internal
         enum:

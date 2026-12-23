@@ -7,7 +7,7 @@ transformation whose body `generate codegen` writes.
 
 import argparse
 
-from pyspark.sql import DataFrame, Window
+from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
 from kpi_lakehouse.utils.catalog import register_partitions
@@ -26,6 +26,9 @@ def aggregate_session_events(session_events: DataFrame) -> DataFrame:
     Groups session event data by event_date and session_id, computing
     first/last timestamps, first marketing channel, last event type,
     last non-null customer_id, and the order_id associated with a purchase.
+    The first marketing channel is taken from the earliest event that has a
+    non-null mkt_channel, so the required first_mkt_channel is populated
+    whenever any event in the session carries a channel.
 
     Args:
         session_events: DataFrame containing raw session event records with
@@ -36,13 +39,14 @@ def aggregate_session_events(session_events: DataFrame) -> DataFrame:
         DataFrame with one row per (event_date, session_id) combination,
         containing aggregated session-level metrics.
     """
-
     return (
         session_events.groupBy("event_date", "session_id")
         .agg(
             F.min("event_ts").alias("first_event_time"),
             F.max("event_ts").alias("last_event_time"),
-            F.min_by("mkt_channel", "event_ts").alias("first_mkt_channel"),
+            F.min_by(
+                "mkt_channel", F.when(F.col("mkt_channel").isNotNull(), F.col("event_ts"))
+            ).alias("first_mkt_channel"),
             F.max_by("event_type", "event_ts").alias("last_event_type"),
             F.max_by(
                 "customer_id", F.when(F.col("customer_id").isNotNull(), F.col("event_ts"))

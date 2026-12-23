@@ -108,7 +108,7 @@ schema:
       - name: mkt_channel
         logicalType: string
         physicalType: string
-        required: false
+        required: true
         description: >
           Marketing channel the session landed from: paid_search | paid_social | affiliate | email |
           organic_search | referral | direct. Foreign key to dim_channel.mkt_channel.

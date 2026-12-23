@@ -288,7 +288,7 @@ fact_session_schema = StructType(
         StructField(
             "mkt_channel",
             StringType(),
-            nullable=True,
+            nullable=False,
             metadata={
                 "enum": [
                     "paid_search",
@@ -333,7 +333,7 @@ kpi_channel_performance_schema = StructType(
         StructField(
             "mkt_channel",
             StringType(),
-            nullable=True,
+            nullable=False,
             metadata={
                 "primaryKey": True,
                 "enum": [
@@ -792,7 +792,7 @@ session_events_schema = StructType(
         StructField(
             "mkt_channel",
             StringType(),
-            nullable=True,
+            nullable=False,
             metadata={
                 "enum": [
                     "paid_search",
@@ -879,7 +879,7 @@ sessions_schema = StructType(
         StructField(
             "first_mkt_channel",
             StringType(),
-            nullable=True,
+            nullable=False,
             metadata={
                 "enum": [
                     "paid_search",

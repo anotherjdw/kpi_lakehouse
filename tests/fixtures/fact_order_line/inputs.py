@@ -335,8 +335,8 @@ ORDER_ITEMS_ROWS: list[Row] = [
         net_amount_eur=Decimal("12.18"),
     ),
     # C15 (create_mkt_channel): Order 1 keeps its session channel over its fallback (paid_social);
-    #   order 3 uses the fallback (email); order 4 has neither so direct; order 5's session exists
-    #   with a null channel and no fallback, so direct.
+    #   order 3 uses the fallback (email); order 4 has neither so direct; order 5's session has
+    #   channel direct and no customer, so there is no fallback and the result is direct.
     Row(
         order_date=date(2026, 7, 8),
         order_id="ORD-000000005",
@@ -525,8 +525,8 @@ ORDERS_ROWS: list[Row] = [
         shipping_fee_eur=Decimal("4.90"),
     ),
     # C15 (create_mkt_channel): Order 1 keeps its session channel over its fallback (paid_social);
-    #   order 3 uses the fallback (email); order 4 has neither so direct; order 5's session exists
-    #   with a null channel and no fallback, so direct.
+    #   order 3 uses the fallback (email); order 4 has neither so direct; order 5's session has
+    #   channel direct and no customer, so there is no fallback and the result is direct.
     Row(
         order_date=date(2026, 7, 8),
         export_date=date(2026, 7, 8),
@@ -996,14 +996,14 @@ SESSIONS_ROWS: list[Row] = [
         order_id=None,
     ),
     # C15 (create_mkt_channel): Order 1 keeps its session channel over its fallback (paid_social);
-    #   order 3 uses the fallback (email); order 4 has neither so direct; order 5's session exists
-    #   with a null channel and no fallback, so direct.
+    #   order 3 uses the fallback (email); order 4 has neither so direct; order 5's session has
+    #   channel direct and no customer, so there is no fallback and the result is direct.
     Row(
         session_id="a1b2c3d4e5f60718293a4b5c6d7e8f90",
         event_date=date(2026, 7, 8),
         first_event_time=datetime(2026, 7, 8, 14, 0),
         last_event_time=datetime(2026, 7, 8, 14, 5),
-        first_mkt_channel=None,
+        first_mkt_channel="direct",
         customer_id=None,
         last_event_type="purchase",
         order_id="ORD-000000005",
@@ -1014,7 +1014,7 @@ SESSIONS_ROWS: list[Row] = [
         event_date=date(2026, 7, 8),
         first_event_time=datetime(2026, 7, 8, 9, 0),
         last_event_time=None,
-        first_mkt_channel=None,
+        first_mkt_channel="direct",
         customer_id=None,
         last_event_type="page_view",
         order_id=None,

@@ -50,7 +50,7 @@ def derive_marketing_channel(deduplicate_session_data_result: DataFrame) -> Data
     Derives a marketing channel label for each event by inspecting utm_source and
     utm_medium first, then falling back to referrer_domain when UTM fields are absent.
     The resulting channel is one of: paid_search, paid_social, affiliate, email,
-    organic_search, referral, or direct.
+    organic_search, referral, or direct. The channel is never null.
 
     Args:
         deduplicate_session_data_result: DataFrame containing deduplicated session
@@ -84,17 +84,6 @@ def derive_marketing_channel(deduplicate_session_data_result: DataFrame) -> Data
         "yandex.com",
         "yandex.ru",
     ]
-    social_domains = [
-        "facebook.com",
-        "instagram.com",
-        "twitter.com",
-        "linkedin.com",
-        "tiktok.com",
-        "pinterest.com",
-        "snapchat.com",
-        "youtube.com",
-        "t.co",
-    ]
     src = F.lower(F.col("utm_source"))
     med = F.lower(F.col("utm_medium"))
     ref = F.lower(F.col("referrer_domain"))
@@ -107,7 +96,6 @@ def derive_marketing_channel(deduplicate_session_data_result: DataFrame) -> Data
             med.isin(paid_mediums) | med.isin(social_mediums),
             F.when(src.isin(paid_social_sources), "paid_social").otherwise("paid_search"),
         )
-        .when(src.isin(paid_social_sources) & med.isin(social_mediums), "paid_social")
         .when(src.isin(paid_search_sources), "paid_search")
         .when(src.isin(paid_social_sources), "paid_social")
         .otherwise("referral")
@@ -115,7 +103,6 @@ def derive_marketing_channel(deduplicate_session_data_result: DataFrame) -> Data
     referrer_channel = (
         F.when(ref.isNull() | (F.trim(ref) == ""), "direct")
         .when(ref.isin(organic_search_domains), "organic_search")
-        .when(ref.isin(social_domains), "referral")
         .otherwise("referral")
     )
     mkt_channel = F.when(has_utm, utm_channel).otherwise(referrer_channel)

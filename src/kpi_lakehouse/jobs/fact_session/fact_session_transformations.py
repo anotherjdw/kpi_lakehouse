@@ -37,31 +37,38 @@ def join_customer_data(sessions: DataFrame, dim_customer: DataFrame) -> DataFram
         DataFrame with the original session columns plus customer_version_id from
         the matched dim_customer record, or null if no match exists.
     """
-    join_condition = (
-        (sessions["customer_id"] == dim_customer["customer_id"])
-        & (dim_customer["valid_from"] <= sessions["event_date"])
-        & (dim_customer["valid_to"].isNull() | (sessions["event_date"] < dim_customer["valid_to"]))
+    customers = dim_customer.select("customer_id", "customer_version_id", "valid_from", "valid_to")
+    joined = sessions.join(
+        customers,
+        on=[
+            sessions["customer_id"] == customers["customer_id"],
+            customers["valid_from"] <= sessions["event_date"],
+        ],
+        how="left",
+    ).select(
+        sessions["session_id"].alias("session_id"),
+        sessions["event_date"].alias("event_date"),
+        sessions["first_event_time"].alias("first_event_time"),
+        sessions["last_event_time"].alias("last_event_time"),
+        sessions["first_mkt_channel"].alias("first_mkt_channel"),
+        sessions["customer_id"].alias("customer_id"),
+        sessions["last_event_type"].alias("last_event_type"),
+        sessions["order_id"].alias("order_id"),
+        F.when(
+            customers["valid_to"].isNull() | (sessions["event_date"] < customers["valid_to"]),
+            customers["customer_version_id"],
+        ).alias("customer_version_id"),
     )
-    result = (
-        sessions.join(
-            dim_customer.select("customer_id", "customer_version_id", "valid_from", "valid_to"),
-            on=join_condition,
-            how="left",
-        )
-        .drop(dim_customer["customer_id"])
-        .drop("valid_from", "valid_to")
-        .select(
-            sessions["session_id"],
-            sessions["event_date"],
-            sessions["first_event_time"],
-            sessions["last_event_time"],
-            sessions["first_mkt_channel"],
-            sessions["customer_id"],
-            sessions["last_event_type"],
-            sessions["order_id"],
-            F.col("customer_version_id"),
-        )
-    )
+    result = joined.groupBy(
+        "session_id",
+        "event_date",
+        "first_event_time",
+        "last_event_time",
+        "first_mkt_channel",
+        "customer_id",
+        "last_event_type",
+        "order_id",
+    ).agg(F.max("customer_version_id").alias("customer_version_id"))
     return result
 
 
@@ -104,17 +111,17 @@ def create_converted_customer_flag(create_date_key_result: DataFrame) -> DataFra
 def rename_marketing_channel(create_converted_customer_flag_result: DataFrame) -> DataFrame:
     """Renames the first_mkt_channel column to mkt_channel in the input DataFrame.
 
+    The values of first_mkt_channel are kept unchanged in mkt_channel.
+
     Args:
         create_converted_customer_flag_result: DataFrame containing session and marketing
             channel data with a first_mkt_channel column.
 
     Returns:
-        DataFrame with first_mkt_channel renamed to mkt_channel and all other columns
-        retained in the specified output schema order.
+        DataFrame with first_mkt_channel renamed to mkt_channel (values unchanged)
+        and all other columns retained in the specified output schema order.
     """
-    return create_converted_customer_flag_result.withColumnRenamed(
-        "first_mkt_channel", "mkt_channel"
-    ).select(
+    return create_converted_customer_flag_result.select(
         "session_id",
         "event_date",
         "first_event_time",
@@ -125,7 +132,7 @@ def rename_marketing_channel(create_converted_customer_flag_result: DataFrame) -
         "customer_version_id",
         "date_key",
         "converted_customer",
-        "mkt_channel",
+        F.col("first_mkt_channel").alias("mkt_channel"),
     )
 
 

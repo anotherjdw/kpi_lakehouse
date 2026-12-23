@@ -1,0 +1,14 @@
+{
+  "body": {
+    "aggregate_session_events": "b310283ee3d3"
+  },
+  "expected_rows": {
+    "aggregate_session_events": "5f04dfb453c9"
+  },
+  "input_rows": {
+    "session_events": "5ee456f5395c"
+  },
+  "refactor_code": {
+    "tests/integration/test_sessions_integration.py": "0d03bf6feda0"
+  }
+}
