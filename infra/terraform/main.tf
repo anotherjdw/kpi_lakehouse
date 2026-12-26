@@ -1049,6 +1049,13 @@ module "load" {
           schema   = "serving_dev"
           readers  = []
         }
+        prod = {
+          cluster  = "shop-sim"
+          database = "shop"
+          user     = "load_prod"
+          schema   = "serving_prod"
+          readers  = ["serving_prod_readers"]
+        }
       }
     }
   }
