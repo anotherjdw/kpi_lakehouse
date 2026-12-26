@@ -25,3 +25,9 @@ servers:
         schema: serving_dev        # this environment's own schema; the load creates it
         readers: []                # the database roles that may read the tables: a group that
                                    # logins are members of, or a login itself
+      prod:
+        cluster: shop-sim
+        database: shop
+        user: load_prod
+        schema: serving_prod
+        readers: [serving_prod_readers]
