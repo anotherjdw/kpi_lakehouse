@@ -9,3 +9,8 @@ output "job_arns" {
   description = "Map of job key to the Glue job ARN."
   value       = { for k, v in aws_glue_job.etl : k => v.arn }
 }
+
+output "workflow_names" {
+  description = "Map of workflow key to the full Glue workflow name, for a trigger another module puts inside a workflow (modules/load)."
+  value       = { for k, v in aws_glue_workflow.etl : k => v.name }
+}

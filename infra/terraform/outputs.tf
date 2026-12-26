@@ -25,3 +25,8 @@ output "glue_job_names" {
   description = "Map of ETL job key to full Glue job name for kpi_lakehouse."
   value       = module.glue.job_names
 }
+
+output "load_jobs" {
+  description = "This environment's loads keyed by the ETL job whose output each loads: the load's full Glue job name, its contract and its dataset. scripts/dev_run.py starts each after its ETL job."
+  value       = module.load.jobs
+}

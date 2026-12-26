@@ -204,5 +204,113 @@ resource "aws_iam_role_policy" "glue_extract" {
   policy = data.aws_iam_policy_document.glue_extract[0].json
 }
 
+#-------------------------
+# Load jobs
+#-------------------------
+
+# The role every load runs as (modules/load), one per environment, where a server of
+# destination_servers.yaml has an entry for it: the only role that may log in as the load
+# logins, which write. It lists and reads the loaded outputs' folders, reads and writes the
+# watermark files, reads the scripts bucket (the entry scripts, the code zip, the keep lists
+# and, in the dev run, the seeded outputs) and writes under its temp/. The dev run's loads keep
+# their watermark beside the seeded output, under seed/<job>/_load_state/, a grant that does
+# nothing in prod, where nothing seeds. AWSGlueServiceRole lets Glue place its workers in the
+# database's network. The boundary caps all of it.
+locals {
+  load_role = length(var.load_database_logins) > 0
+}
+
+resource "aws_iam_role" "glue_load" {
+  count = local.load_role ? 1 : 0
+
+  name                 = "${var.name_prefix}-load"
+  assume_role_policy   = data.aws_iam_policy_document.glue_assume.json
+  permissions_boundary = local.permissions_boundary
+  tags                 = local.common_tags
+}
+
+resource "aws_iam_role_policy_attachment" "glue_load_service" {
+  count = local.load_role ? 1 : 0
+
+  role       = aws_iam_role.glue_load[0].name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole"
+}
+
+data "aws_iam_policy_document" "glue_load" {
+  count = local.load_role ? 1 : 0
+
+  statement {
+    sid       = "DatabaseLogin"
+    effect    = "Allow"
+    actions   = ["rds-db:connect"]
+    resources = var.load_database_logins
+  }
+
+  dynamic "statement" {
+    for_each = length(var.load_bucket_arns) > 0 ? [1] : []
+    content {
+      sid       = "LoadedDataList"
+      effect    = "Allow"
+      actions   = ["s3:ListBucket"]
+      resources = var.load_bucket_arns
+    }
+  }
+
+  dynamic "statement" {
+    for_each = length(var.load_read_object_arns) > 0 ? [1] : []
+    content {
+      sid       = "LoadedDataRead"
+      effect    = "Allow"
+      actions   = ["s3:GetObject"]
+      resources = var.load_read_object_arns
+    }
+  }
+
+  statement {
+    sid     = "LoadState"
+    effect  = "Allow"
+    actions = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = concat(var.load_state_object_arns, [
+      "${var.scripts_bucket_arn}/seed/*/_load_state/*",
+      "${var.scripts_bucket_arn}/seed/*/_load_state_$folder$",
+    ])
+  }
+
+  statement {
+    sid     = "ScriptsReadOnly"
+    effect  = "Allow"
+    actions = ["s3:GetObject", "s3:ListBucket"]
+    resources = [
+      var.scripts_bucket_arn,
+      "${var.scripts_bucket_arn}/*",
+    ]
+  }
+
+  statement {
+    sid       = "ScriptsTempWrite"
+    effect    = "Allow"
+    actions   = ["s3:PutObject", "s3:DeleteObject"]
+    resources = ["${var.scripts_bucket_arn}/temp/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "glue_load" {
+  count = local.load_role ? 1 : 0
+
+  name   = "glue-load"
+  role   = aws_iam_role.glue_load[0].id
+  policy = data.aws_iam_policy_document.glue_load[0].json
+
+  # A load's login writes, so the extract role may never log in as it: the bootstrap refuses a
+  # user named in both server files, and this refuses it in the main stack too, where main.tf's
+  # maps, not the files, decide the logins.
+  lifecycle {
+    precondition {
+      condition     = length(setintersection(var.extract_database_logins, var.load_database_logins)) == 0
+      error_message = "The extracts and the loads log in as the same database user (${join(", ", setintersection(var.extract_database_logins, var.load_database_logins))}). A load's login writes, so give the loads their own login."
+    }
+  }
+}
+
 data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}

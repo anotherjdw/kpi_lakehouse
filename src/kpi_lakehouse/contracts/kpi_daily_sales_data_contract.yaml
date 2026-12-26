@@ -7,6 +7,8 @@ customProperties:
     value: processed               # raw | preprocessed | processed
   - property: table
     value: hive
+  - property: destination
+    value: serving                 # an entry in destination_servers.yaml
 schema:
   - name: kpi_daily_sales
     physicalName: kpi_daily_sales

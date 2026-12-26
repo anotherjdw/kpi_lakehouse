@@ -1,0 +1,27 @@
+# Database servers this project loads outputs into. The tool reads this file when it generates
+# code and Terraform. The bootstrap reads each environment's logins from it when an admin applies
+# it: the load role may log in as those only. It is never deployed.
+servers:
+  serving:                         # the name an output contract's `destination` entry uses
+    type: postgres                 # the only type so far
+
+    # How long a load into this server may run before Glue stops it: whole minutes from 2 to
+    # 10079, or null for 60. A run that rebuilds a table reads the dataset's whole history.
+    timeout_minutes: null
+
+    # The Glue workers of each load into this server: null for 2 G.1X. Loads run on Flex, which
+    # takes G.1X or G.2X only. A table that needs more than the server's other tables needs a
+    # second server entry: give it its own name and workers, copy this entry's `environments`
+    # values, and name the new entry in the table's contract.
+    worker_type: null
+    number_of_workers: null
+
+    environments:                  # an environment without an entry gets no loads
+      dev:
+        cluster: shop-sim          # the Aurora cluster's identifier, in this account and region
+        database: shop
+        user: load_dev             # a login for this environment's loads only, logging in with
+                                   # IAM; a new login needs the bootstrap applied again
+        schema: serving_dev        # this environment's own schema; the load creates it
+        readers: []                # the database roles that may read the tables: a group that
+                                   # logins are members of, or a login itself

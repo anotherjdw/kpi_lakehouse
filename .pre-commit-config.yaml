@@ -32,6 +32,17 @@ repos:
         pass_filenames: false
         types: [python]
 
+      # Refuses a commit whose job specs, contracts or settings files were changed without
+      # the functions, test data and Terraform that follow from them, or the other way round
+      # (scripts/yaml_check.py). It only reads files: it never runs `modify`. It runs on
+      # every commit, since pre-commit doesn't tell a hook about deleted files.
+      - id: yaml-check
+        name: YAML check
+        entry: python -m scripts.yaml_check
+        language: system
+        pass_filenames: false
+        always_run: true
+
   # NOTE: no terraform_fmt / terraform_validate hooks. CI runs `pre-commit run
   # --all-files` in the `quality` job, which sets up Python only - these hooks
   # shell out to the `terraform` binary and would fail there unconditionally.

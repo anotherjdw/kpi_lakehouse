@@ -21,3 +21,25 @@ output "object_arns" {
     ]
   ])))
 }
+
+# An extract exists only where its server has an entry for the environment, while
+# engineering-automation writes every extract's alarms into the alerting module's maps; the
+# alerting module keeps the alarms of the extracts listed here only.
+output "extract_jobs" {
+  description = "This environment's extracts, as the alerting module keys their alarms: extract-<contract>. Empty without extracts."
+  value       = sort([for name in keys(local.extracts) : "extract-${name}"])
+}
+
+# The loads into a cluster the extracts read use the extracts' connection and security group
+# (modules/load), so nothing new is needed in the database's network.
+output "clusters" {
+  description = "This environment's clusters, by identifier: the extracts' Glue connection, the cluster's writer endpoint, port and resource id. Empty without extracts."
+  value = {
+    for cluster in local.clusters : cluster => {
+      connection_name = aws_glue_connection.extract[cluster].name
+      endpoint        = data.aws_rds_cluster.source[cluster].endpoint
+      port            = data.aws_rds_cluster.source[cluster].port
+      resource_id     = data.aws_rds_cluster.source[cluster].cluster_resource_id
+    }
+  }
+}
