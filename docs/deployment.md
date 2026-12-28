@@ -41,14 +41,17 @@ It also refuses a contract it can't read, an unfilled skeleton included, a contr
 from its StructType, and five changes to the columns of a loaded output (see the README's
 "Changing the columns of a loaded output"). `make record-yaml` refuses those too.
 
-- **After merging `main` into a branch, or rebasing onto it,** record again when both changed the
-  same file or the same part of `main.tf`. If Git reports a conflict in
-  `revisions/yaml-check.json`, keep `main`'s side of it, since that holds the columns a loaded
-  output has in `prod`. Remove Git's conflict lines, then run `make record-yaml`. In a merge,
-  `git checkout --theirs revisions/yaml-check.json` keeps `main`'s side; in a rebase it is
-  `--ours`. Git runs no hook in a rebase, so record before `git rebase --continue`.
-  After committing a merge you recorded in, run `python -m scripts.yaml_check` again, and if it refuses, record and
-  commit once more: until the merge is committed, the recording can't yet see all of `main`'s changes.
+- **After merging `main` into a branch,** run `make record-yaml` once the merge is committed, then commit
+  the record. When both branches recorded something, Git always reports a conflict in
+  `revisions/yaml-check.json`, since the record holds a checksum over itself: each side was in line on its
+  own, but nobody has checked the two together. Take `main`'s whole file
+  (`git checkout origin/main -- revisions/yaml-check.json`), which holds the columns a loaded output has in
+  `prod`; the check refuses one put together from both sides. GitHub's "Update branch" button can't resolve
+  that conflict, so merge on your machine. While a merge is being committed, the check doesn't compare the
+  files with the record, because the recording can see all of `main`'s changes only afterwards. It still refuses a file it can't read and a
+  forbidden column change, and `quality` refuses the pull request until the record is right.
+- **While rebasing onto `main`,** take `main`'s whole file with the same command. Git
+  runs no hook in a rebase, so run `make record-yaml` before `git rebase --continue`.
 - **After `git revert`, or a merge Git completes without conflicts,** Git has run no hook either. Run
   `python -m scripts.yaml_check` yourself, or the pull request's `quality` check is the first to tell you.
   If you reverted a pull request that added a column to a loaded output, run `git fetch`, then `make record-yaml`,
@@ -108,3 +111,29 @@ It is the only complete version of these instructions; it covers:
   `prod` Environments, the role ARNs, the region and `main`'s rules;
 - adding the repository secrets `ALERT_EMAIL` and `COST_ALERT_EMAIL`, the only settings made by hand;
 - the first push.
+
+### When a loaded table goes or moves
+
+Take the `destination` out of a contract, delete its job, or remove an environment's entry from
+`destination_servers.yaml`, and the table goes with the next deployment, in `dev` in the pull request's
+`dev-run` and in `prod` after the merge. Before Terraform deletes the load, CI runs `runtime/drop_table.py`
+through the load's own Glue job (`scripts/deploy_loads.py`). The views built on the table go with it. If the
+drop fails, nothing is deployed; once the cause is gone, run the job again. A failed drop stops nothing where no
+table can be: in a place no load ever finished in, or on a cluster that no longer exists. A run the ETL job starts
+between the drop and the deployment ends without building the table again. If a deployment is given up after the
+drop, the table comes back with the first load run more than an hour later.
+
+Point a server at another schema, database or cluster, and the old table is dropped in the same way. Right
+after the deployment, CI starts the load once, which fills the table in its new place; a deployment that stops
+in between leaves that to the next one. Meanwhile, readers find the table in neither place. `dev-run` starts
+every load anyway. Before the merge, apply the bootstrap for a new cluster or login, as for a new load. It keeps
+the way into the old place open while that is deployed, and closes it with the next apply after the move.
+Give an output another table name, and the new table starts empty: the output is written to a new folder from then on, so run its job for the earlier dates to bring them back.
+
+### Filling a table again
+
+A load notices most reasons to build its table again: changed columns, a missing table, another place. It
+can't notice a change made in the database itself, such as rows edited by hand or a restored backup. For
+that, start the load's Glue job once with the argument `--REBUILD true`: it fills the table from every date
+folder. A schema belongs to one project and environment, which its comment names; another project's load
+refuses it, since each would drop the other's tables.

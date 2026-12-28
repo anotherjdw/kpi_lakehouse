@@ -30,3 +30,13 @@ output "load_jobs" {
   description = "This environment's loads keyed by the ETL job whose output each loads: the load's full Glue job name, its contract and its dataset. scripts/dev_run.py starts each after its ETL job."
   value       = module.load.jobs
 }
+
+output "database_access" {
+  description = "The clusters this environment's deployed extracts and loads reach, and the database users they log in as. The bootstrap keeps both open until a deployment has moved away from them (bootstrap/database_access.tf)."
+  value = {
+    clusters = sort(keys(module.extract.clusters))
+    users = sort(distinct([
+      for login in concat(module.extract.database_logins, module.load.database_logins) : regex("[^/]+$", login)
+    ]))
+  }
+}

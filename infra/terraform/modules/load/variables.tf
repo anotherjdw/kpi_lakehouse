@@ -5,6 +5,11 @@ variable "name_prefix" {
   type        = string
 }
 
+variable "project" {
+  description = "The data product, which each load marks its schema with: another project's loads refuse the schema."
+  type        = string
+}
+
 variable "environment" {
   description = "Deployment environment (dev, prod). Each server's entry for it is the one used."
   type        = string

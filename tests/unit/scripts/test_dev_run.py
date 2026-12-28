@@ -86,11 +86,13 @@ def run_all(glue: FakeGlue) -> dict[str, RunResult]:
 
 
 def write_project(root: Path, destinations: dict[str, str | None], servers: str) -> Path:
-    """Write a job per entry, whose output contract names that destination, and the servers."""
+    """Write a job per entry, with its code, whose output contract names that destination, and
+    the servers."""
     for job, destination in destinations.items():
         spec = root / "jobs" / job / f"{job}.yaml"
         spec.parent.mkdir(parents=True)
         spec.write_text(f"job:\n  name: {job}\n  sink:\n    contract: {job}_out\n")
+        spec.with_suffix(".py").touch()
         contract = root / "contracts" / f"{job}_out_data_contract.yaml"
         contract.parent.mkdir(exist_ok=True)
         text = f"schema:\n  - physicalName: {job}_table\ncustomProperties:\n"
@@ -121,6 +123,15 @@ def test_a_server_whose_only_entry_was_removed_has_no_loads_in_dev(tmp_path: Pat
 
 def test_a_project_without_loads_has_none(tmp_path: Path) -> None:
     root = write_project(tmp_path, {"a": None}, "servers: {}")
+    assert dev_run.read_loads(root) == ([], [])
+
+
+def test_a_job_without_code_has_no_load_yet(tmp_path: Path) -> None:
+    """Its spec and contract are filled in, but Terraform gets the load with the job's code."""
+    root = write_project(
+        tmp_path, {"a": "serving"}, "servers: {serving: {environments: {dev: {}}}}"
+    )
+    (root / "jobs/a/a.py").unlink()
     assert dev_run.read_loads(root) == ([], [])
 
 
@@ -205,8 +216,9 @@ def test_the_projects_loads_agree_in_the_yaml_files_main_tf_and_the_entry_script
     run, and with it the comparison above; this one runs in CI's quality job on every pull
     request.
 
-    Between its AMEND:LOADS markers main.tf holds every load, with its server, and every
-    server's settings and environments, with nulls written resolved. Each load needs its entry
+    Between its AMEND:LOADS markers main.tf holds every load, with its server, and the settings
+    and environments of every server a load names, with nulls written resolved: a server no
+    contract names yet is only in the YAML file. Each load needs its entry
     script, which CI uploads and its Glue job runs."""
     in_dev, elsewhere = dev_run.read_loads(dev_run.PACKAGE_DIR)
     servers_file = dev_run.PACKAGE_DIR / "destination_servers.yaml"
@@ -220,6 +232,7 @@ def test_the_projects_loads_agree_in_the_yaml_files_main_tf_and_the_entry_script
         for name, server in yaml.safe_load(servers_file.read_text(encoding="utf-8"))[
             "servers"
         ].items()
+        if name in {load.server for load in (*in_dev, *elsewhere)}
     }
 
     region = loads_region()
@@ -300,7 +313,7 @@ def test_a_load_reads_its_jobs_output_and_its_arguments_are_the_ones_it_declares
     assert arguments["--STATE_PATH"] == f"{seed}/_load_state/sales_by_day.json"
 
     others = {"DB_HOST": "h", "DB_PORT": "5432", "DB_NAME": "d", "DB_USER": "u", "DB_SCHEMA": "s"}
-    others |= {"READERS": "none", "KEEP_TABLES_PATH": "k", "environment": "dev"}
+    others |= {"READERS": "none", "KEEP_TABLES_PATH": "k", "PROJECT": "p", "environment": "dev"}
     argv = [part for name, value in others.items() for part in (f"--{name}", value)]
     parsed = vars(
         load_module.parse_arguments(argv + [p for pair in arguments.items() for p in pair])

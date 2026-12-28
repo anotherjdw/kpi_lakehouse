@@ -257,11 +257,75 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           backend-key: kpi_lakehouse/dev/terraform.tfstate
 
-      # dev.tfvars subscribes no alert address, so this apply passes none.
+      - name: Set up Python
+        if: ${{ steps.changes.outputs.run == 'true' }}
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      # dev.tfvars subscribes no alert address, so this plan passes none.
+      - name: Terraform plan of dev
+        if: ${{ steps.changes.outputs.run == 'true' }}
+        working-directory: infra/terraform
+        run: terraform plan -var-file=dev.tfvars -out=tfplan
+
+      # A load this deployment deletes, or points at another schema, database or cluster, drops
+      # its table first: afterwards nothing could reach it. The plan holds secret values, so its
+      # JSON stays on the runner.
+      - name: Find the loads this deployment deletes or moves
+        if: ${{ steps.changes.outputs.run == 'true' }}
+        id: loads
+        run: |
+          terraform -chdir=infra/terraform show -json tfplan > "$RUNNER_TEMP/plan.json"
+          pip install "boto3>=1.34"
+          python -m scripts.deploy_loads find --plan "$RUNNER_TEMP/plan.json"
+
+      - name: Build the shared package zip
+        if: ${{ steps.changes.outputs.run == 'true' }}
+        run: |
+          mkdir -p lib
+          rm -f lib/kpi_lakehouse.zip
+          (cd src && find kpi_lakehouse -type f \
+            -not -path '*/__pycache__/*' \
+            -not -path 'kpi_lakehouse/contracts/*' \
+            -not -path 'kpi_lakehouse/source_servers.yaml' \
+            -not -path 'kpi_lakehouse/destination_servers.yaml' \
+            -not \( -path '*/jobs/*' -name '*.yaml' \) \
+            | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@)
+
+      - name: Read dev's scripts bucket before the drop
+        if: ${{ steps.changes.outputs.run == 'true' && steps.loads.outputs.drop == 'true' }}
+        id: before
+        working-directory: infra/terraform
+        run: echo "scripts_bucket=$(terraform output -raw scripts_bucket)" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (dev's scripts role, for the drop)
+        if: ${{ steps.changes.outputs.run == 'true' && steps.loads.outputs.drop == 'true' }}
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_SCRIPTS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Drop the tables of those loads
+        if: ${{ steps.changes.outputs.run == 'true' && steps.loads.outputs.drop == 'true' }}
+        env:
+          SCRIPTS_BUCKET: ${{ steps.before.outputs.scripts_bucket }}
+        run: |
+          python -m scripts.deploy_loads drop --plan "$RUNNER_TEMP/plan.json" \
+            --scripts-bucket "$SCRIPTS_BUCKET" --zip lib/kpi_lakehouse.zip
+
+      - name: Configure AWS credentials (dev's deploy role again)
+        if: ${{ steps.changes.outputs.run == 'true' && steps.loads.outputs.drop == 'true' }}
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
       - name: Terraform apply to dev
         if: ${{ steps.changes.outputs.run == 'true' }}
         working-directory: infra/terraform
-        run: terraform apply -auto-approve -var-file=dev.tfvars
+        run: terraform apply -auto-approve tfplan
 
       - name: Read dev's scripts bucket, Glue job names and loads
         if: ${{ steps.changes.outputs.run == 'true' }}
@@ -282,20 +346,11 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           role-duration-seconds: 7200
 
-      - name: Build and upload the shared package zip and the job, extract and load scripts
+      - name: Upload the shared package zip and the job, extract and load scripts
         if: ${{ steps.changes.outputs.run == 'true' }}
         env:
           SCRIPTS_BUCKET: ${{ steps.tf_output.outputs.scripts_bucket }}
         run: |
-          mkdir -p lib
-          rm -f lib/kpi_lakehouse.zip
-          (cd src && find kpi_lakehouse -type f \
-            -not -path '*/__pycache__/*' \
-            -not -path 'kpi_lakehouse/contracts/*' \
-            -not -path 'kpi_lakehouse/source_servers.yaml' \
-            -not -path 'kpi_lakehouse/destination_servers.yaml' \
-            -not \( -path '*/jobs/*' -name '*.yaml' \) \
-            | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@)
           aws s3 cp "lib/kpi_lakehouse.zip" "s3://$SCRIPTS_BUCKET/lib/kpi_lakehouse.zip"
           for job_dir in src/kpi_lakehouse/jobs/*/; do
             job_name=$(basename "$job_dir")
@@ -316,13 +371,6 @@ jobs:
               aws s3 cp "$script" "s3://$SCRIPTS_BUCKET/scripts/loads/${contract}.py"
             fi
           done
-
-      - name: Set up Python
-        if: ${{ steps.changes.outputs.run == 'true' }}
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.11"
-          cache: pip
 
       - name: Set up Java (the seed is written with PySpark)
         if: ${{ steps.changes.outputs.run == 'true' }}
@@ -446,7 +494,8 @@ jobs:
     needs: tree-check
     if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Waiting for a drop, then for a moved table's whole rebuild, may take most of this.
+    timeout-minutes: 150
     environment: prod
     permissions:
       id-token: write
@@ -474,6 +523,56 @@ jobs:
           TF_VAR_cost_alert_email: ${{ secrets.COST_ALERT_EMAIL }}
         run: terraform plan -var-file=prod.tfvars -out=tfplan
 
+      # A load this deployment deletes, or points at another schema, database or cluster, drops
+      # its table first: afterwards nothing could reach it. The plan holds secret values, so its
+      # JSON stays on the runner.
+      - name: Find the loads this deployment deletes or moves
+        id: loads
+        run: |
+          terraform -chdir=infra/terraform show -json tfplan > "$RUNNER_TEMP/plan.json"
+          pip install "boto3>=1.34"
+          python -m scripts.deploy_loads find --plan "$RUNNER_TEMP/plan.json"
+
+      - name: Build the shared package zip
+        run: |
+          mkdir -p lib
+          rm -f lib/kpi_lakehouse.zip
+          (cd src && find kpi_lakehouse -type f \
+            -not -path '*/__pycache__/*' \
+            -not -path 'kpi_lakehouse/contracts/*' \
+            -not -path 'kpi_lakehouse/source_servers.yaml' \
+            -not -path 'kpi_lakehouse/destination_servers.yaml' \
+            -not \( -path '*/jobs/*' -name '*.yaml' \) \
+            | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@)
+
+      - name: Read prod's scripts bucket before the drop
+        if: ${{ steps.loads.outputs.drop == 'true' }}
+        id: before
+        working-directory: infra/terraform
+        run: echo "scripts_bucket=$(terraform output -raw scripts_bucket)" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (prod's scripts role, for the drop)
+        if: ${{ steps.loads.outputs.drop == 'true' }}
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_SCRIPTS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Drop the tables of those loads
+        if: ${{ steps.loads.outputs.drop == 'true' }}
+        env:
+          SCRIPTS_BUCKET: ${{ steps.before.outputs.scripts_bucket }}
+        run: |
+          python -m scripts.deploy_loads drop --plan "$RUNNER_TEMP/plan.json" \
+            --scripts-bucket "$SCRIPTS_BUCKET" --zip lib/kpi_lakehouse.zip
+
+      - name: Configure AWS credentials (prod's deploy role again)
+        if: ${{ steps.loads.outputs.drop == 'true' }}
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
       - name: Terraform apply
         working-directory: infra/terraform
         run: terraform apply -auto-approve tfplan
@@ -488,20 +587,13 @@ jobs:
         with:
           role-to-assume: ${{ secrets.AWS_SCRIPTS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
+          # Longer than the job: it waits for the moved loads.
+          role-duration-seconds: 10800
 
-      - name: Build and upload the shared package zip and the job, extract and load scripts
+      - name: Upload the shared package zip and the job, extract and load scripts
         env:
           SCRIPTS_BUCKET: ${{ steps.tf_output.outputs.scripts_bucket }}
         run: |
-          mkdir -p lib
-          rm -f lib/kpi_lakehouse.zip
-          (cd src && find kpi_lakehouse -type f \
-            -not -path '*/__pycache__/*' \
-            -not -path 'kpi_lakehouse/contracts/*' \
-            -not -path 'kpi_lakehouse/source_servers.yaml' \
-            -not -path 'kpi_lakehouse/destination_servers.yaml' \
-            -not \( -path '*/jobs/*' -name '*.yaml' \) \
-            | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@)
           aws s3 cp "lib/kpi_lakehouse.zip" "s3://$SCRIPTS_BUCKET/lib/kpi_lakehouse.zip"
           for job_dir in src/kpi_lakehouse/jobs/*/; do
             job_name=$(basename "$job_dir")
@@ -522,6 +614,16 @@ jobs:
               aws s3 cp "$script" "s3://$SCRIPTS_BUCKET/scripts/loads/${contract}.py"
             fi
           done
+
+      # A moved table was dropped in its old place above; its load fills it in the new one now
+      # rather than after its ETL job's next run. Without a move it starts only what an earlier
+      # deployment, stopped after its apply, left to start.
+      - name: Load the moved tables in their new place
+        env:
+          SCRIPTS_BUCKET: ${{ steps.tf_output.outputs.scripts_bucket }}
+        run: |
+          python -m scripts.deploy_loads start --plan "$RUNNER_TEMP/plan.json" \
+            --scripts-bucket "$SCRIPTS_BUCKET"
 
       # Last, so a failure here can't stop the code from reaching prod. A tag key AWS hasn't
       # seen yet, or a backfill AWS won't take now, is named in the log and doesn't fail it.

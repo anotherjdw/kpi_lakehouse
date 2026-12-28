@@ -19,6 +19,7 @@ servers:
     environments:                  # an environment without an entry gets no loads
       dev:
         cluster: shop-sim          # the Aurora cluster's identifier, in this account and region
+                                   # a new one needs the bootstrap applied again
         database: shop
         user: load_dev             # a login for this environment's loads only, logging in with
                                    # IAM; a new login needs the bootstrap applied again

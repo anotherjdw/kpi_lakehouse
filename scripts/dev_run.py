@@ -111,6 +111,8 @@ def job_sources(job: str) -> Mapping[str, SourceFixture]:
 def read_loads(package_dir: Path) -> tuple[list[Load], list[Load]]:
     """Find every output with a destination, from the files a person edits.
 
+    A job whose code isn't there yet, its spec only filled in, has no load, as Terraform has none.
+
     Args:
         package_dir: The folder of the job specs, the contracts and destination_servers.yaml.
 
@@ -134,6 +136,8 @@ def read_loads(package_dir: Path) -> tuple[list[Load], list[Load]]:
             name: server["environments"] or {} for name, server in read(path)["servers"].items()
         }
         for path in sorted(package_dir.glob("jobs/*/*.yaml")):
+            if not path.with_suffix(".py").is_file():
+                continue
             job = read(path)["job"]
             contract = job["sink"]["contract"]
             document = read(package_dir / "contracts" / f"{contract}_data_contract.yaml")

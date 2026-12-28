@@ -147,6 +147,12 @@ def git(root: Path, *arguments: str) -> None:
     subprocess.run(["git", *arguments], cwd=root, check=True, capture_output=True)
 
 
+def commit(root: Path, message: str) -> None:
+    """Commit every change of the project."""
+    git(root, "add", "-A")
+    git(root, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-m", message)
+
+
 def replace(root: Path, path: Path, old: str, new: str) -> None:
     """Replace one piece of a file's text, which must stand in it exactly once."""
     text = (root / path).read_text(encoding="utf-8")
@@ -163,14 +169,15 @@ def refused(root: Path, capsys: pytest.CaptureFixture[str]) -> str:
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """The project, recorded, with every file added to Git, on a person's machine."""
+    """The project, recorded and merged into main, on a branch on a person's machine."""
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     for path, text in FILES.items():
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text(text, encoding="utf-8")
     git(tmp_path, "init")
     assert yaml_check.record(tmp_path) == 0
-    git(tmp_path, "add", "-A")
+    commit(tmp_path, "First recording")
+    git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
     return tmp_path
 
 
@@ -183,6 +190,50 @@ def test_a_project_never_recorded_is_refused(
 ) -> None:
     git(project, "rm", "-f", str(RECORD))
     assert "run make record-yaml" in refused(project, capsys)
+
+
+def remove_generated_files(root: Path) -> None:
+    """Take the project back to before its first job: only YAML, main.tf and shared code."""
+    for path in FILES:
+        if yaml_check.GENERATED_FILES.fullmatch(path.as_posix()):
+            git(root, "rm", "-f", str(path))
+
+
+def test_a_project_without_a_job_passes_before_its_first_recording(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No command can record before the first job, and nothing can be out of line with the YAML."""
+    remove_generated_files(project)
+    git(project, "rm", "-f", str(RECORD), str(SPEC), str(CONTRACT), str(SOURCE_CONTRACT))
+    (project / SCHEMA_MODULE).write_text("", encoding="utf-8")
+    replace(project, SETTINGS, "25", "<amount>")
+    assert yaml_check.check(project) == 0
+
+    # What can't be read is refused all the same.
+    replace(project, SETTINGS, "monthly_budget_usd:", "monthly_budget_usd: [")
+    assert f"- {SETTINGS}: it isn't valid YAML" in refused(project, capsys)
+
+
+@pytest.mark.parametrize(
+    "path", [ENTRY_SCRIPT, PACKAGE / "extracts/orders_raw.py", PACKAGE / "loads/daily_sales.py"]
+)
+def test_the_first_job_extract_or_load_needs_a_recording(
+    project: Path, capsys: pytest.CaptureFixture[str], path: Path
+) -> None:
+    remove_generated_files(project)
+    git(project, "rm", "-f", str(RECORD))
+    (project / path).parent.mkdir(parents=True, exist_ok=True)
+    (project / path).write_text("ENTRY = 1\n", encoding="utf-8")
+    git(project, "add", "-A")
+    assert "run make record-yaml" in refused(project, capsys)
+
+
+def test_a_deleted_record_is_refused_once_there_was_one_only_while_there_is_code(
+    project: Path,
+) -> None:
+    """A project whose last job went keeps its record, which is compared as ever."""
+    remove_generated_files(project)
+    assert yaml_check.check(project) == 1
 
 
 @pytest.mark.parametrize(
@@ -519,6 +570,56 @@ def test_an_output_that_is_not_loaded_may_take_any_change(project: Path, case: s
     assert yaml_check.record(project) == 0
 
 
+def move_main(root: Path, old: str | None = None, new: str = "") -> None:
+    """Give main another daily_sales contract, or none, and no record of it; keep the branch."""
+    text, record = ((root / path).read_text(encoding="utf-8") for path in (CONTRACT, RECORD))
+    git(root, "rm", "--cached", str(RECORD))
+    if old is None:
+        git(root, "rm", "--cached", str(CONTRACT))
+    else:
+        replace(root, CONTRACT, old, new)
+        git(root, "add", str(CONTRACT))
+    git(root, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-m", "Main")
+    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (root / CONTRACT).write_text(text, encoding="utf-8")
+    (root / RECORD).write_text(record, encoding="utf-8")
+    git(root, "add", "-A")
+
+
+@pytest.mark.parametrize("case", BREAKING)
+def test_a_new_output_may_take_any_change_until_its_contract_is_on_main(
+    project: Path, case: str
+) -> None:
+    """The first draft, recorded on the branch, is no older date in the lake."""
+    move_main(project)
+    contract, struct, _ = BREAKING[case]
+    change_column(project, contract, struct)
+    assert yaml_check.record(project) == 0
+    git(project, "add", "-A")
+    assert yaml_check.check(project) == 0
+
+
+def test_a_column_removed_from_a_new_output_leaves_no_trace(project: Path) -> None:
+    move_main(project)
+    change_column(project, (UNITS, ""), (UNITS_FIELD, ""))
+    assert yaml_check.record(project) == 0
+    columns = json.loads((project / RECORD).read_text(encoding="utf-8"))["loaded_columns"]
+    assert "units" not in columns["daily_sales"]
+
+
+def test_an_output_main_has_without_a_destination_is_held_to_mains_contract(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The load is new, but the output's older dates are in the lake, and its first run reads
+    them all."""
+    move_main(project, "property: destination", "property: table")
+    assert yaml_check.check(project) == 0
+    contract, struct, message = BREAKING["an optional column made required"]
+    change_column(project, contract, struct)
+    assert message in refused(project, capsys)
+    assert yaml_check.record(project) == 1
+
+
 @pytest.mark.parametrize(
     ("contract", "struct"),
     [
@@ -588,16 +689,9 @@ REQUIRED = "physicalType: decimal(12,2)\n        required: "
 FIELD = '"gmv_eur", DecimalType(12, 2), nullable='
 
 
-def commit(root: Path, message: str) -> None:
-    """Commit every change of the project."""
-    git(root, "add", "-A")
-    git(root, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-m", message)
-
-
 @pytest.fixture
 def merged(project: Path) -> Path:
     """The project on a branch, after main took a change that made gmv_eur optional."""
-    commit(project, "First recording")
     change_column(
         project, (f"{REQUIRED}true", f"{REQUIRED}false"), (f"{FIELD}False", f"{FIELD}True")
     )
@@ -624,7 +718,6 @@ def test_a_revert_of_a_merged_change_is_refused_although_the_record_goes_back_to
 @pytest.fixture
 def added(project: Path) -> Path:
     """The project on a branch, after main took a change that added the text column note."""
-    commit(project, "First recording")
     change_column(project, (UNITS, UNITS + NOTE), (UNITS_FIELD, UNITS_FIELD + NOTE_FIELD))
     assert yaml_check.record(project) == 0
     commit(project, "Add note")
@@ -701,7 +794,6 @@ def test_ci_compares_with_the_commit_the_pull_request_merges_into(
 def test_ci_without_the_commit_it_compares_with_is_refused(
     project: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    commit(project, "The only commit of a shallow checkout")
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     assert "quality's checkout needs fetch-depth: 2" in refused(project, capsys)
 
@@ -771,6 +863,83 @@ def test_a_record_with_a_merge_conflict_is_refused_and_kept(
     assert "after a merge conflict" in refused(project, capsys)
     assert yaml_check.record(project) == 1
     assert (project / RECORD).read_text(encoding="utf-8").startswith("<<<<<<<")
+
+
+def test_two_branches_recordings_never_merge_unnoticed(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each branch changed one file and recorded it; the two lines stand far apart."""
+    git(project, "switch", "-c", "ours")
+    replace(project, MAIN_TF, "timeout_minutes = 60", "timeout_minutes = 90")
+    assert yaml_check.record(project) == 0
+    commit(project, "Raise the timeout")
+    git(project, "switch", "-c", "theirs", "origin/main")
+    replace(project, SETTINGS, "25", "30")
+    assert yaml_check.record(project) == 0
+    commit(project, "Raise the budget")
+    git(project, "switch", "ours")
+    merged = subprocess.run(["git", "merge", "theirs"], cwd=project, capture_output=True, text=True)
+    assert f"Merge conflict in {RECORD}" in merged.stdout
+
+    # Put together by hand, with each side's own line, it still isn't one recording's.
+    ours, theirs = (
+        json.loads(
+            subprocess.run(
+                ["git", "show", f"{branch}:{RECORD}"], cwd=project, capture_output=True, check=True
+            ).stdout
+        )
+        for branch in ("ours", "theirs")
+    )
+    part = f"{MAIN_TF} AMEND:JOBS"
+    theirs["files"][part] = ours["files"][part]
+    (project / RECORD).write_text(json.dumps(theirs, indent=2, sort_keys=True), encoding="utf-8")
+    commit(project, "Merge main")
+    assert "Take main's whole file (git checkout origin/main --" in refused(project, capsys)
+    assert yaml_check.record(project) == 1
+
+
+@pytest.fixture
+def merge(project: Path) -> Path:
+    """The branch in the middle of merging main: main raised the budget, the branch a timeout,
+    and the record's conflict is resolved to main's side."""
+    git(project, "switch", "-c", "timeout")
+    replace(project, MAIN_TF, "timeout_minutes = 60", "timeout_minutes = 90")
+    assert yaml_check.record(project) == 0
+    commit(project, "Raise the timeout")
+    git(project, "switch", "-c", "budget", "origin/main")
+    replace(project, SETTINGS, "25", "30")
+    assert yaml_check.record(project) == 0
+    commit(project, "Raise the budget")
+    git(project, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(project, "switch", "timeout")
+    subprocess.run(["git", "merge", "--no-commit", "budget"], cwd=project, capture_output=True)
+    assert (project / ".git/MERGE_HEAD").is_file()
+    git(project, "checkout", "budget", "--", str(RECORD))
+    return project
+
+
+def test_a_merge_is_committed_before_its_files_are_recorded(
+    merge: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The recording needs the merge commit, so the check can't ask for it first; the next
+    commit, and CI, are held to the record again."""
+    assert yaml_check.check(merge) == 0
+    assert "After it, run make record-yaml" in capsys.readouterr().out
+    commit(merge, "Merge main")
+    assert f"- {MAIN_TF} AMEND:JOBS (changed)" in refused(merge, capsys)
+    assert yaml_check.record(merge) == 0
+    git(merge, "add", "-A")
+    assert yaml_check.check(merge) == 0
+
+
+def test_a_merge_is_still_refused_for_a_breaking_change(
+    merge: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    contract, struct, message = BREAKING["an optional column made required"]
+    change_column(merge, contract, struct)
+    output = refused(merge, capsys)
+    assert message in output
+    assert "Changed since" not in output
 
 
 def test_the_record_holds_one_line_per_file(project: Path) -> None:

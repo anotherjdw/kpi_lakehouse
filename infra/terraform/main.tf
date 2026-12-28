@@ -1002,6 +1002,8 @@ module "extract" {
     products_raw    = { server = "shop", layer = "raw", dataset = "products" }
     returns_raw     = { server = "shop", layer = "raw", dataset = "returns" }
   }
+
+  cost_per_hour_usd = "0.58"
   # <<< AMEND:EXTRACTS
   # END extracts
   # ---------------------------------------------------------------------------
@@ -1021,6 +1023,7 @@ module "load" {
   source = "./modules/load"
 
   name_prefix         = local.name_prefix
+  project             = var.data_product
   environment         = var.environment
   role_arn            = module.iam.glue_load_role_arn
   bucket_names        = module.s3.bucket_names
@@ -1076,6 +1079,17 @@ module "load" {
 # nothing.
 removed {
   from = module.lambda
+
+  lifecycle {
+    destroy = false
+  }
+}
+
+# The security group per cluster, which the bootstrap manages now, with the inbound rule that
+# admits it (infra/terraform/bootstrap/database_access.tf). Terraform forgets it here and leaves
+# it in AWS, where the connections go on using it.
+removed {
+  from = module.extract.aws_security_group.extract
 
   lifecycle {
     destroy = false

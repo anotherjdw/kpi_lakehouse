@@ -1,7 +1,8 @@
 {
+  "checksum": "bb0ca1884a62",
   "files": {
     "infra/terraform/main.tf AMEND:ALERTS": "b0728a68b6f8",
-    "infra/terraform/main.tf AMEND:EXTRACTS": "5438bf4bff77",
+    "infra/terraform/main.tf AMEND:EXTRACTS": "784c36903746",
     "infra/terraform/main.tf AMEND:FINOPS": "b2b4b70b7a6a",
     "infra/terraform/main.tf AMEND:JOBS": "2662c5f2d6ad",
     "infra/terraform/main.tf AMEND:LOADS": "d8b1c0211066",

@@ -17,7 +17,15 @@ into `revisions/yaml-check.json`, which is committed with them. The check then r
    the load can't apply to the dates already in the lake, or to its table's primary key;
 3. a contract whose columns differ from its StructType in `schema_definitions.py`;
 4. a YAML file or a generated file changed, added or removed since the last recording, or a
-   recording that no longer holds every column a loaded output had, as after a revert.
+   recording that no longer holds every column a loaded output had, as after a revert;
+5. a recording put together from two branches': each side was in line on its own, but nobody has
+   looked at the two together. The record's checksum over its own content tells, and it makes Git
+   report a conflict whenever both branches recorded something.
+
+For the second, an output whose contract main doesn't have yet is left out: no older dates of it
+are in the lake. The fourth is left out twice: before a project's first recording, while no
+job, extract or load has code, since nothing can be out of line with the YAML yet; and while a
+merge is being committed, since the recording can see all of main's changes only afterwards.
 
 Passing means: both sides were recorded together and neither has changed since. It can't tell
 whether a function does what its description says; the tests compare each function with the
@@ -70,6 +78,7 @@ TERRAFORM_MAIN = "infra/terraform/main.tf"
 # A job's record is revisions/<job>.json, and no job's name holds a hyphen.
 RECORD = "revisions/yaml-check.json"
 RECORD_COMMAND = "make record-yaml"
+MAINS_RECORD = f"git checkout origin/main -- {RECORD}"
 
 # The files a person edits: job specs, contracts and settings files.
 YAML_FILES = re.compile(rf"{PACKAGE}/(jobs/[^/]+/[^/]+|contracts/[^/]+|[^/]+)\.yaml")
@@ -550,8 +559,8 @@ def git_output(root: Path, *arguments: str) -> str | None:
     return result.stdout if result.returncode == 0 else None
 
 
-def main_columns(root: Path) -> dict[str, dict[str, str]]:
-    """Read the loaded outputs' columns as main recorded them, without the network.
+def main_commit(root: Path) -> str | None:
+    """Find the commit of main this one is compared with, without the network.
 
     On a person's machine that is main where this branch last met it, not main's newest
     commit: a branch that is only behind main would be refused for main's own changes. In CI
@@ -562,8 +571,7 @@ def main_columns(root: Path) -> dict[str, dict[str, str]]:
         root: The project's folder.
 
     Returns:
-        Contract to column to `Column.layout`; empty when main has no record, or this
-        repository doesn't know main.
+        The commit; None when this repository doesn't know main.
 
     Raises:
         UnreadableError: In CI, if the checkout lacks that commit.
@@ -576,9 +584,49 @@ def main_columns(root: Path) -> dict[str, dict[str, str]]:
             raise UnreadableError(
                 "main's record is missing: quality's checkout needs fetch-depth: 2"
             )
-        return {}
-    text = git_output(root, "show", f"{commit.strip()}:{RECORD}")
-    return parse_record(text).loaded_columns if text is not None else {}
+        return None
+    return commit.strip()
+
+
+def main_columns(root: Path, commit: str) -> dict[str, dict[str, str]]:
+    """Read every output's columns on main: as main recorded them, else from its contract.
+
+    A contract main has without a `destination` has no recorded columns, but its older dates are
+    in the lake all the same, and the first load of the output reads them.
+
+    Args:
+        root: The project's folder.
+        commit: The commit of main, from `main_commit`.
+
+    Returns:
+        Contract to column to `Column.layout`, for each contract main has; no column for one
+        that can't be read there, which main's own check refuses.
+
+    Raises:
+        UnreadableError: If main's record isn't one.
+    """
+    text = git_output(root, "show", f"{commit}:{RECORD}")
+    recorded = parse_record(text).loaded_columns if text is not None else {}
+    listed = git_output(root, "ls-tree", "--name-only", commit, f"{PACKAGE}/contracts/") or ""
+    columns: dict[str, dict[str, str]] = {}
+    for path in listed.splitlines():
+        if not path.endswith(CONTRACT_SUFFIX):
+            continue
+        name = Path(path).name.removesuffix(CONTRACT_SUFFIX)
+        columns[name] = recorded.get(name, {})
+        if name not in recorded:
+            contract = git_output(root, "show", f"{commit}:{path}")
+            try:
+                found = contract_columns(yaml.safe_load(contract or ""))
+            except (yaml.YAMLError, UnreadableError, TypeError, AttributeError):
+                continue
+            columns[name] = {c.name: c.layout for c in found}
+    return columns
+
+
+def merging(root: Path) -> bool:
+    """Tell whether the commit being made is a merge's, which Git's pre-commit hook runs in."""
+    return git_output(root, "rev-parse", "-q", "--verify", "MERGE_HEAD") is not None
 
 
 def read_record(path: Path) -> Snapshot | None:
@@ -591,9 +639,32 @@ def read_record(path: Path) -> Snapshot | None:
         The files as they were recorded, or None when nothing was recorded yet.
 
     Raises:
-        UnreadableError: If the file isn't a record.
+        UnreadableError: If the file isn't a record, or not one recording's: a merge can put two
+            branches' records together without a conflict in any line.
     """
-    return parse_record(path.read_text(encoding="utf-8")) if path.is_file() else None
+    if not path.is_file():
+        return None
+    text = path.read_text(encoding="utf-8")
+    snapshot = parse_record(text)
+    if json.loads(text).get("checksum") != checksum(snapshot):
+        raise UnreadableError(
+            "it isn't what one recording wrote, as after a merge that took parts of two "
+            f"branches' records. Take main's whole file ({MAINS_RECORD}), then run "
+            f"{RECORD_COMMAND}, after the merge is committed"
+        )
+    return snapshot
+
+
+def checksum(snapshot: Snapshot) -> str:
+    """Give the fingerprint of a recording as a whole, which its record holds beside it.
+
+    Args:
+        snapshot: The files and columns recorded.
+
+    Returns:
+        Their fingerprint.
+    """
+    return fingerprint(json.dumps(vars(snapshot), sort_keys=True).encode())
 
 
 def parse_record(text: str) -> Snapshot:
@@ -609,25 +680,29 @@ def parse_record(text: str) -> Snapshot:
         UnreadableError: If it isn't a record, as after a merge conflict left in it.
     """
     try:
-        return Snapshot(**json.loads(text))
+        parts = dict(json.loads(text))
+        parts.pop("checksum", None)
+        return Snapshot(**parts)
     except (ValueError, TypeError) as exc:
         raise UnreadableError(
-            "it isn't a record; after a merge conflict, keep main's side of each conflict "
-            f"and remove Git's conflict lines, then run {RECORD_COMMAND}"
+            f"it isn't a record; after a merge conflict, take main's whole file ({MAINS_RECORD}), "
+            f"then run {RECORD_COMMAND}, after the merge is committed"
         ) from exc
 
 
 def write_record(path: Path, snapshot: Snapshot) -> None:
-    """Write the record, one line per file, which keeps a merge's conflicts small.
+    """Write the record, one line per file, with the checksum over all of them.
 
-    Git still reports a conflict where two branches changed one line, or lines next to each other.
+    Two branches that both recorded something changed the checksum's line, so Git reports a
+    conflict when they are merged, whatever else they changed.
 
     Args:
         path: The record's file.
         snapshot: The files as they are.
     """
     path.parent.mkdir(exist_ok=True)
-    path.write_text(json.dumps(vars(snapshot), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    content = {"checksum": checksum(snapshot), **vars(snapshot)}
+    path.write_text(json.dumps(content, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def unrecorded_changes(now: Mapping[str, str], recorded: Mapping[str, str], gone: str) -> list[str]:
@@ -694,7 +769,8 @@ def examine(root: Path, files: list[str], recorded: Snapshot | None) -> tuple[Sn
     unread: set[str] = set()
     on_main: dict[str, dict[str, str]] = {}
     try:
-        on_main = main_columns(root)
+        commit = main_commit(root)
+        on_main = main_columns(root, commit) if commit is not None else {}
     except UnreadableError as exc:
         findings.unreadable.append(f"{RECORD}: {exc}.")
     for path in filter(YAML_FILES.fullmatch, files):
@@ -714,8 +790,12 @@ def examine(root: Path, files: list[str], recorded: Snapshot | None) -> tuple[Sn
         if is_loaded(document):
             now.loaded_columns[name] = {c.name: c.layout for c in contracts[name]}
             breaking: list[str] = []
-            for old in (on_main.get(name), recorded.loaded_columns.get(name) if recorded else None):
-                if old is None:
+            # An output main doesn't have yet has no older dates: its first draft binds nothing.
+            older = [on_main[name]] if name in on_main else []
+            if older and recorded and name in recorded.loaded_columns:
+                older.append(recorded.loaded_columns[name])
+            for old in older:
+                if not old:
                     continue
                 breaking += [
                     line
@@ -818,8 +898,11 @@ def check(root: Path) -> int:
     except UnreadableError as exc:
         problem = f"{RECORD}: {exc}."
     now, findings = examine(root, files, recorded)
+    in_merge = merging(root)
     if problem:
         findings.unreadable.append(problem)
+    elif in_merge or (recorded is None and not any(map(GENERATED_FILES.fullmatch, files))):
+        pass
     elif recorded is None:
         findings.unrecorded.append(f"{RECORD} (not in the commit: run {RECORD_COMMAND})")
     else:
@@ -828,6 +911,12 @@ def check(root: Path) -> int:
         findings.unrecorded += outdated_columns(now, recorded)
     text = report(findings)
     print(f"YAML check: refused.\n\n{text}" if text else "YAML check: passed.")
+    if in_merge and not text:
+        print(
+            f"This commit is a merge, so the files weren't compared with {RECORD}. After it, run "
+            f"{RECORD_COMMAND} and commit the record: until then, the pull request's quality "
+            "check refuses it."
+        )
     return 1 if text else 0
 
 

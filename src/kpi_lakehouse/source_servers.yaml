@@ -27,6 +27,7 @@ servers:
     environments:                  # an environment without an entry gets no extracts
       dev:
         cluster: shop-sim          # the Aurora cluster's identifier, in this account and region;
+                                   # a new one needs the bootstrap applied again.
                                    # Terraform looks up its address, port, subnets and VPC. The
                                    # VPC needs an S3 gateway endpoint on the route table of the
                                    # cluster's subnets: the extracts write their files through it

@@ -41,6 +41,7 @@ from tests.integration.extracts.conftest import DB_PASSWORD, NO_POSTGRES, find_p
 DB_NAME = "serving_load_test"
 LOGIN = "load_test"
 SCHEMA = "serving_test"
+OTHER_SCHEMA = "serving_other"
 READERS = ["reader_a", "reader_b"]
 
 PG_CTL = find_pg_ctl()
@@ -100,7 +101,7 @@ def serving_server(load_postgresql_proc: PostgreSQLExecutor) -> PostgreSQLExecut
 def serving(serving_server: PostgreSQLExecutor) -> Iterator[pg8000.native.Connection]:
     """An admin connection to the database, with no schema of the loads' left from a test."""
     conn = admin(serving_server, DB_NAME)
-    for schema in (SCHEMA, "reporting"):
+    for schema in (SCHEMA, OTHER_SCHEMA, "reporting"):
         conn.run(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
     yield conn
     conn.close()
@@ -143,11 +144,12 @@ class Loads:
         """The schema's keep list, `--KEEP_TABLES_PATH`, as Terraform writes it."""
         return self.root / "scripts" / "_load_keep" / f"{SCHEMA}.json"
 
-    def write_keep(self, tables: list[str]) -> None:
-        """Write the schema's keep list, as an apply does."""
+    def write_keep(self, tables: list[str], written: datetime) -> None:
+        """Write the schema's keep list, as an apply at `written` does."""
         path = self.keep_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"tables": tables}), encoding="utf-8")
+        os.utime(path, (written.timestamp(), written.timestamp()))
 
     def write_output(self, load: Load, rows: list[Row], written: datetime) -> None:
         """Write rows as the ETL job's write() does, replacing their date folders, and give
@@ -171,10 +173,14 @@ class Loads:
         readers: list[str] | None = None,
         keep: list[str] | None = None,
         write_keep: bool = True,
+        schema: str = SCHEMA,
+        project: str = "shop",
+        options: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         """Run one load started at `now`, keeping its own table unless `keep` says otherwise.
 
-        The keep list is written before the run, unless `write_keep` is false.
+        The keep list is written before the run, unless `write_keep` is false. `schema` and
+        `project` stand for another place or project; `options` are a run's own arguments.
 
         The run record is kept in `records` even when the run fails, and each LOAD_DROPPED
         line in `dropped_lines`.
@@ -184,7 +190,7 @@ class Loads:
         """
         self.monkeypatch.setattr(load_module, "utc_now", lambda: now)
         if write_keep:
-            self.write_keep(keep if keep is not None else [load.table])
+            self.write_keep(keep if keep is not None else [load.table], now)
         self.monkeypatch.setattr(
             sys,
             "argv",
@@ -196,15 +202,55 @@ class Loads:
                 "--DB_PORT", str(self.server.port),
                 "--DB_NAME", DB_NAME,
                 "--DB_USER", LOGIN,
-                "--DB_SCHEMA", SCHEMA,
+                "--DB_SCHEMA", schema,
                 "--READERS", ",".join(readers or []) or "none",
                 "--KEEP_TABLES_PATH", str(self.keep_path()),
+                "--PROJECT", project,
+                "--environment", "test",
+                *options,
+            ],
+        )  # fmt: skip
+        return self.record(lambda: load_module.run(load))
+
+    def drop(
+        self,
+        load: Load,
+        now: datetime | None = None,
+        project: str = "shop",
+        database: str = DB_NAME,
+        login: str = LOGIN,
+    ) -> dict[str, Any]:
+        """Drop a load's table, as CI does before a deployment deletes the load, at `now`.
+
+        Returns:
+            The run's record.
+        """
+        self.monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "drop_table",
+                "--STATE_PATH", str(self.state(load)),
+                "--DB_HOST", self.server.host,
+                "--DB_PORT", str(self.server.port),
+                "--DB_NAME", database,
+                "--DB_USER", login,
+                "--DB_SCHEMA", SCHEMA,
+                "--TABLE", load.table,
+                "--CONTRACT", load.contract,
+                "--PROJECT", project,
                 "--environment", "test",
             ],
         )  # fmt: skip
+        if now is not None:
+            self.monkeypatch.setattr(load_module, "utc_now", lambda: now)
+        return self.record(load_module.drop)
+
+    def record(self, work: Callable[[], None]) -> dict[str, Any]:
+        """Run `work`, keeping its run record and its LOAD_DROPPED lines, also when it fails."""
         self.capsys.readouterr()
         try:
-            load_module.run(load)
+            work()
         finally:
             printed = self.capsys.readouterr().out.splitlines()
             self.records += [
