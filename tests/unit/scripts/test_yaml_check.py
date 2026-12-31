@@ -1,7 +1,8 @@
 """Tests of the YAML check (scripts/yaml_check.py), on a small project in its own Git repository.
 
 The project holds one job, `daily_sales`, whose output is loaded into a database, and its raw
-source. Each test changes files as a person would, then runs the check or the recording.
+source. Each test changes files as a person would, then runs the check; `record` stands for the
+record engineering-automation writes once its commands have brought the files in line.
 """
 
 import json
@@ -160,6 +161,27 @@ def replace(root: Path, path: Path, old: str, new: str) -> None:
     (root / path).write_text(text.replace(old, new), encoding="utf-8")
 
 
+def record(root: Path) -> bool:
+    """Record the files on disk as in line with each other, as `modify run` does at its end.
+
+    Returns:
+        False, with the record left as it was, when the check would refuse the files themselves.
+    """
+    git(root, "add", "--intent-to-add", ".")
+    try:
+        recorded = yaml_check.read_record(root / RECORD)
+    except yaml_check.UnreadableError:
+        return False
+    now, findings = yaml_check.examine(root, yaml_check.list_files(root), recorded)
+    if yaml_check.report(findings):
+        return False
+    (root / RECORD).parent.mkdir(exist_ok=True)
+    content = {"checksum": yaml_check.checksum(now), **vars(now)}
+    text = json.dumps(content, indent=2, sort_keys=True) + "\n"
+    (root / RECORD).write_text(text, encoding="utf-8")
+    return True
+
+
 def refused(root: Path, capsys: pytest.CaptureFixture[str]) -> str:
     """Run the check, which must refuse, and return what it prints."""
     capsys.readouterr()
@@ -175,7 +197,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text(text, encoding="utf-8")
     git(tmp_path, "init")
-    assert yaml_check.record(tmp_path) == 0
+    assert record(tmp_path)
     commit(tmp_path, "First recording")
     git(tmp_path, "update-ref", "refs/remotes/origin/main", "HEAD")
     return tmp_path
@@ -189,7 +211,7 @@ def test_a_project_never_recorded_is_refused(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     git(project, "rm", "-f", str(RECORD))
-    assert "run make record-yaml" in refused(project, capsys)
+    assert "(not in the commit)" in refused(project, capsys)
 
 
 def remove_generated_files(root: Path) -> None:
@@ -225,7 +247,7 @@ def test_the_first_job_extract_or_load_needs_a_recording(
     (project / path).parent.mkdir(parents=True, exist_ok=True)
     (project / path).write_text("ENTRY = 1\n", encoding="utf-8")
     git(project, "add", "-A")
-    assert "run make record-yaml" in refused(project, capsys)
+    assert "(not in the commit)" in refused(project, capsys)
 
 
 def test_a_deleted_record_is_refused_once_there_was_one_only_while_there_is_code(
@@ -264,8 +286,7 @@ def test_a_change_on_either_side_is_refused_until_it_is_recorded(
     output = refused(project, capsys)
     assert re.search(rf"- {re.escape(str(path))}( AMEND:JOBS)? \(changed\)", output)
 
-    assert yaml_check.record(project) == 0
-    assert str(path) in capsys.readouterr().out
+    assert record(project)
     assert yaml_check.check(project) == 0
 
 
@@ -294,8 +315,7 @@ def test_a_deleted_job_is_refused_until_it_is_recorded(
     assert f"{SPEC} (recorded, but not in the commit" in output
     assert f"{FUNCTIONS} (recorded, but not in the commit" in output
 
-    assert yaml_check.record(project) == 0
-    assert f"{SPEC} (deleted)" in capsys.readouterr().out
+    assert record(project)
     assert yaml_check.check(project) == 0
 
 
@@ -310,7 +330,7 @@ def test_a_new_file_counts_once_it_is_added_to_git(
     git(project, "add", str(new))
     assert f"{new} (new)" in refused(project, capsys)
 
-    assert yaml_check.record(project) == 0
+    assert record(project)
     assert yaml_check.check(project) == 0
 
     git(project, "rm", "--cached", str(new))
@@ -319,11 +339,12 @@ def test_a_new_file_counts_once_it_is_added_to_git(
 
 def test_files_that_belong_to_no_job_do_not_count(project: Path) -> None:
     for path in (
-        "tests/fixtures/extracts/rows.py",
+        "tests/fixtures/extracts/tables.py",
+        "tests/fixtures/loads/tables.py",
         "tests/unit/runtime/test_load.py",
         "tests/unit/utils/test_catalog.py",
         "tests/unit/scripts/test_yaml_check.py",
-        "src/kpi_lakehouse/extracts/__init__.py",
+        PACKAGE / "extracts/__init__.py",
         "docs/notes.yaml",
     ):
         (project / path).parent.mkdir(parents=True, exist_ok=True)
@@ -332,17 +353,11 @@ def test_files_that_belong_to_no_job_do_not_count(project: Path) -> None:
     assert yaml_check.check(project) == 0
 
 
-def test_the_command_checks_and_records_only_with_its_option(
-    project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(yaml_check, "ROOT", project)
+def test_the_check_writes_nothing(project: Path) -> None:
     replace(project, FUNCTIONS, "return orders", "return orders.distinct()")
-    before = (project / RECORD).read_bytes()
-    assert yaml_check.main([]) == 1
-    assert (project / RECORD).read_bytes() == before
-    assert yaml_check.main(["--record"]) == 0
-    assert (project / RECORD).read_bytes() != before
-    assert yaml_check.main([]) == 0
+    before = {path: path.read_bytes() for path in project.rglob("*") if path.is_file()}
+    assert yaml_check.check(project) == 1
+    assert {path: path.read_bytes() for path in project.rglob("*") if path.is_file()} == before
 
 
 # --- The contracts and their StructTypes ---------------------------------------------------
@@ -377,7 +392,7 @@ def test_a_contract_that_differs_from_its_struct_type_is_refused(
 ) -> None:
     replace(project, SCHEMA_MODULE, old, new)
     assert difference in refused(project, capsys)
-    assert yaml_check.record(project) == 1
+    assert not record(project)
 
 
 def test_the_check_reads_the_struct_types_source_not_a_compiled_copy(
@@ -400,13 +415,13 @@ def test_only_a_contract_in_use_needs_a_struct_type(
     text = (project / SOURCE_CONTRACT).read_text(encoding="utf-8")
     contract = PACKAGE / "contracts/returns_raw_data_contract.yaml"
     (project / contract).write_text(text.replace("orders", "returns"), encoding="utf-8")
-    assert yaml_check.record(project) == 0
+    assert record(project)
 
     script = PACKAGE / "extracts/returns_raw.py"
     (project / script).parent.mkdir()
     (project / script).write_text("EXTRACT = 1\n", encoding="utf-8")
-    assert yaml_check.record(project) == 1
-    assert "returns_raw: by its contract, it has no StructType" in capsys.readouterr().out
+    assert not record(project)
+    assert "returns_raw: by its contract, it has no StructType" in refused(project, capsys)
 
 
 @pytest.mark.parametrize(
@@ -550,8 +565,7 @@ def test_a_breaking_change_to_a_loaded_output_is_refused_and_never_recorded(
     change_column(project, contract, struct)
 
     assert message in refused(project, capsys)
-    assert yaml_check.record(project) == 1
-    assert message in capsys.readouterr().out
+    assert not record(project)
 
     # Before the StructType is changed too, the advice is the same: change the contract.
     (project / SCHEMA_MODULE).write_text(FILES[SCHEMA_MODULE], encoding="utf-8")
@@ -564,10 +578,10 @@ def test_a_breaking_change_to_a_loaded_output_is_refused_and_never_recorded(
 @pytest.mark.parametrize("case", BREAKING)
 def test_an_output_that_is_not_loaded_may_take_any_change(project: Path, case: str) -> None:
     replace(project, CONTRACT, "property: destination", "property: table")
-    assert yaml_check.record(project) == 0
+    assert record(project)
     contract, struct, _ = BREAKING[case]
     change_column(project, contract, struct)
-    assert yaml_check.record(project) == 0
+    assert record(project)
 
 
 def move_main(root: Path, old: str | None = None, new: str = "") -> None:
@@ -594,7 +608,7 @@ def test_a_new_output_may_take_any_change_until_its_contract_is_on_main(
     move_main(project)
     contract, struct, _ = BREAKING[case]
     change_column(project, contract, struct)
-    assert yaml_check.record(project) == 0
+    assert record(project)
     git(project, "add", "-A")
     assert yaml_check.check(project) == 0
 
@@ -602,7 +616,7 @@ def test_a_new_output_may_take_any_change_until_its_contract_is_on_main(
 def test_a_column_removed_from_a_new_output_leaves_no_trace(project: Path) -> None:
     move_main(project)
     change_column(project, (UNITS, ""), (UNITS_FIELD, ""))
-    assert yaml_check.record(project) == 0
+    assert record(project)
     columns = json.loads((project / RECORD).read_text(encoding="utf-8"))["loaded_columns"]
     assert "units" not in columns["daily_sales"]
 
@@ -617,7 +631,7 @@ def test_an_output_main_has_without_a_destination_is_held_to_mains_contract(
     contract, struct, message = BREAKING["an optional column made required"]
     change_column(project, contract, struct)
     assert message in refused(project, capsys)
-    assert yaml_check.record(project) == 1
+    assert not record(project)
 
 
 @pytest.mark.parametrize(
@@ -639,7 +653,7 @@ def test_a_change_the_load_can_apply_is_recorded(
     project: Path, contract: tuple[str, str], struct: tuple[str, str]
 ) -> None:
     change_column(project, contract, struct)
-    assert yaml_check.record(project) == 0
+    assert record(project)
     assert yaml_check.check(project) == 0
 
 
@@ -647,21 +661,21 @@ def test_a_removed_column_comes_back_only_in_a_type_its_older_values_fit(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     change_column(project, (UNITS, ""), (UNITS_FIELD, ""))
-    assert yaml_check.record(project) == 0
+    assert record(project)
     columns = json.loads((project / RECORD).read_text(encoding="utf-8"))["loaded_columns"]
     assert columns["daily_sales"]["units"] == "int removed"
-    assert yaml_check.record(project) == 0
+    assert record(project)
 
     after = ("      - name: gmv_eur\n", '        StructField("gmv_eur"')
     text, field = UNITS.replace("int", "string"), UNITS_FIELD.replace("Integer", "String")
     change_column(project, (after[0], text + after[0]), (after[1], field + after[1]))
     assert "column units changes from int to string" in refused(project, capsys)
-    assert yaml_check.record(project) == 1
+    assert not record(project)
 
     change_column(
         project, (text, UNITS.replace("int", "bigint")), ('units", String', 'units", Long')
     )
-    assert yaml_check.record(project) == 0
+    assert record(project)
 
 
 def test_undoing_a_recorded_change_is_refused(
@@ -672,7 +686,7 @@ def test_undoing_a_recorded_change_is_refused(
     change_column(
         project, (f"{required}true", f"{required}false"), (f"{field}False", f"{field}True")
     )
-    assert yaml_check.record(project) == 0
+    assert record(project)
     change_column(
         project, (f"{required}false", f"{required}true"), (f"{field}True", f"{field}False")
     )
@@ -695,7 +709,7 @@ def merged(project: Path) -> Path:
     change_column(
         project, (f"{REQUIRED}true", f"{REQUIRED}false"), (f"{FIELD}False", f"{FIELD}True")
     )
-    assert yaml_check.record(project) == 0
+    assert record(project)
     commit(project, "Make gmv_eur optional")
     git(project, "update-ref", "refs/remotes/origin/main", "HEAD")
     git(project, "switch", "-c", "change")
@@ -712,14 +726,14 @@ def test_a_revert_of_a_merged_change_is_refused_although_the_record_goes_back_to
 ) -> None:
     revert_last_commit(merged)
     assert "column gmv_eur was optional and is now required" in refused(merged, capsys)
-    assert yaml_check.record(merged) == 1
+    assert not record(merged)
 
 
 @pytest.fixture
 def added(project: Path) -> Path:
     """The project on a branch, after main took a change that added the text column note."""
     change_column(project, (UNITS, UNITS + NOTE), (UNITS_FIELD, UNITS_FIELD + NOTE_FIELD))
-    assert yaml_check.record(project) == 0
+    assert record(project)
     commit(project, "Add note")
     git(project, "update-ref", "refs/remotes/origin/main", "HEAD")
     git(project, "switch", "-c", "change")
@@ -731,11 +745,10 @@ def test_a_revert_of_an_added_column_is_refused_until_the_column_is_recorded_as_
 ) -> None:
     revert_last_commit(added)
     output = refused(added, capsys)
-    assert f"- {RECORD} (its columns of daily_sales: out of date, as after a revert;" in output
-    assert "run git fetch before recording" in output
+    assert f"- {RECORD} (its columns of daily_sales: out of date, as after a revert)" in output
+    assert "run engineering-automation modify run ." in output
 
-    assert yaml_check.record(added) == 0
-    assert "its columns of daily_sales" in capsys.readouterr().out
+    assert record(added)
     columns = json.loads((added / RECORD).read_text(encoding="utf-8"))["loaded_columns"]
     assert columns["daily_sales"]["note"] == "string removed"
     assert yaml_check.check(added) == 0
@@ -743,7 +756,7 @@ def test_a_revert_of_an_added_column_is_refused_until_the_column_is_recorded_as_
     text, field = NOTE.replace("string", "int"), NOTE_FIELD.replace("String", "Integer")
     change_column(added, (UNITS, UNITS + text), (UNITS_FIELD, UNITS_FIELD + field))
     assert "column note changes from string to int" in refused(added, capsys)
-    assert yaml_check.record(added) == 1
+    assert not record(added)
 
 
 def test_a_revert_that_takes_a_columns_wider_type_back_is_refused_until_it_is_recorded(
@@ -752,18 +765,18 @@ def test_a_revert_that_takes_a_columns_wider_type_back_is_refused_until_it_is_re
     """units is dropped as int, comes back as bigint, and that is reverted: the dates in between
     hold bigint values, so the record must not go back to int."""
     change_column(project, (UNITS, ""), (UNITS_FIELD, ""))
-    assert yaml_check.record(project) == 0
+    assert record(project)
     commit(project, "Drop units")
     after = ("      - name: gmv_eur\n", '        StructField("gmv_eur"')
     text, field = UNITS.replace("int", "bigint"), UNITS_FIELD.replace("Integer", "Long")
     change_column(project, (after[0], text + after[0]), (after[1], field + after[1]))
-    assert yaml_check.record(project) == 0
+    assert record(project)
     commit(project, "Bring units back as bigint")
     git(project, "update-ref", "refs/remotes/origin/main", "HEAD")
 
     revert_last_commit(project)
     assert "its columns of daily_sales: out of date" in refused(project, capsys)
-    assert yaml_check.record(project) == 0
+    assert record(project)
     columns = json.loads((project / RECORD).read_text(encoding="utf-8"))["loaded_columns"]
     assert columns["daily_sales"]["units"] == "bigint removed"
     assert yaml_check.check(project) == 0
@@ -847,7 +860,7 @@ def test_a_file_that_cannot_be_read_is_refused_and_named(
     assert f"- {path}: " in output
     assert message in output
     assert "Changed since" not in output
-    assert yaml_check.record(project) == 1
+    assert not record(project)
 
 
 def test_a_missing_main_tf_is_refused(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -861,7 +874,7 @@ def test_a_record_with_a_merge_conflict_is_refused_and_kept(
     text = (project / RECORD).read_text(encoding="utf-8")
     (project / RECORD).write_text(f"<<<<<<< HEAD\n{text}", encoding="utf-8")
     assert "after a merge conflict" in refused(project, capsys)
-    assert yaml_check.record(project) == 1
+    assert not record(project)
     assert (project / RECORD).read_text(encoding="utf-8").startswith("<<<<<<<")
 
 
@@ -871,17 +884,17 @@ def test_two_branches_recordings_never_merge_unnoticed(
     """Each branch changed one file and recorded it; the two lines stand far apart."""
     git(project, "switch", "-c", "ours")
     replace(project, MAIN_TF, "timeout_minutes = 60", "timeout_minutes = 90")
-    assert yaml_check.record(project) == 0
+    assert record(project)
     commit(project, "Raise the timeout")
     git(project, "switch", "-c", "theirs", "origin/main")
     replace(project, SETTINGS, "25", "30")
-    assert yaml_check.record(project) == 0
+    assert record(project)
     commit(project, "Raise the budget")
     git(project, "switch", "ours")
     merged = subprocess.run(["git", "merge", "theirs"], cwd=project, capture_output=True, text=True)
     assert f"Merge conflict in {RECORD}" in merged.stdout
 
-    # Put together by hand, with each side's own line, it still isn't one recording's.
+    # Put together by hand, with each side's own line, it still isn't one command's.
     ours, theirs = (
         json.loads(
             subprocess.run(
@@ -894,8 +907,8 @@ def test_two_branches_recordings_never_merge_unnoticed(
     theirs["files"][part] = ours["files"][part]
     (project / RECORD).write_text(json.dumps(theirs, indent=2, sort_keys=True), encoding="utf-8")
     commit(project, "Merge main")
-    assert "Take main's whole file (git checkout origin/main --" in refused(project, capsys)
-    assert yaml_check.record(project) == 1
+    assert "records. Run git checkout origin/main --" in refused(project, capsys)
+    assert not record(project)
 
 
 @pytest.fixture
@@ -904,11 +917,11 @@ def merge(project: Path) -> Path:
     and the record's conflict is resolved to main's side."""
     git(project, "switch", "-c", "timeout")
     replace(project, MAIN_TF, "timeout_minutes = 60", "timeout_minutes = 90")
-    assert yaml_check.record(project) == 0
+    assert record(project)
     commit(project, "Raise the timeout")
     git(project, "switch", "-c", "budget", "origin/main")
     replace(project, SETTINGS, "25", "30")
-    assert yaml_check.record(project) == 0
+    assert record(project)
     commit(project, "Raise the budget")
     git(project, "update-ref", "refs/remotes/origin/main", "HEAD")
     git(project, "switch", "timeout")
@@ -924,10 +937,10 @@ def test_a_merge_is_committed_before_its_files_are_recorded(
     """The recording needs the merge commit, so the check can't ask for it first; the next
     commit, and CI, are held to the record again."""
     assert yaml_check.check(merge) == 0
-    assert "After it, run make record-yaml" in capsys.readouterr().out
+    assert "After it, run engineering-automation modify run ." in capsys.readouterr().out
     commit(merge, "Merge main")
     assert f"- {MAIN_TF} AMEND:JOBS (changed)" in refused(merge, capsys)
-    assert yaml_check.record(merge) == 0
+    assert record(merge)
     git(merge, "add", "-A")
     assert yaml_check.check(merge) == 0
 
@@ -952,6 +965,12 @@ def test_the_record_holds_one_line_per_file(project: Path) -> None:
     assert "orders_raw" not in entries["loaded_columns"]
 
 
-def test_an_unknown_option_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
-    assert yaml_check.main(["--recrod"]) == 2
-    assert "Usage" in capsys.readouterr().out
+def test_the_user_is_never_sent_to_a_generated_file(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every way out is a change to the YAML or a command."""
+    replace(project, SCHEMA_MODULE, '"units", IntegerType()', '"units", LongType()')
+    replace(project, FUNCTIONS, "return orders", "return orders.distinct()")
+    output = refused(project, capsys)
+    assert "Change src" not in output
+    assert output.count("engineering-automation modify run .") == 2

@@ -5,10 +5,13 @@
 # Jobs that run together belong to one Glue workflow (var.workflows): its
 # scheduled trigger starts the jobs with no upstream job, and a job reading other
 # jobs' outputs runs once every one of them has succeeded in the same workflow
-# run (var.conditional_triggers). Every job runs with the Glue Data Catalog as its
+# run (var.conditional_triggers). A job in no workflow has no trigger and is
+# started by hand. Every job runs with the Glue Data Catalog as its
 # Spark catalog (--enable-glue-datacatalog), where a job whose output has a Hive
-# table registers the partitions it wrote. Every job stops after 60 minutes, and
-# gets the alert topic as --ALERT_TOPIC_ARN, where it publishes its own alerts. Every
+# table registers the partitions it wrote. Every job stops after its own timeout,
+# glue.timeout_minutes in its spec, and, in an environment with alerts, gets the alert
+# topic as --ALERT_TOPIC_ARN, where it publishes its own alerts. In an environment
+# without schedules (dev), the scheduled triggers exist but are disabled. Every
 # job writes its logs to the environment's own log groups (--custom-logGroup-prefix).
 # Each job's execution class, auto scaling, concurrent runs, retries and Owner tag come
 # from its job spec, through var.jobs; each job is also tagged with its own name (Job).
@@ -27,7 +30,7 @@ resource "aws_glue_job" "etl" {
   role_arn     = var.role_arn
   glue_version = "5.0"
   max_retries  = each.value.glue.max_retries
-  timeout      = 60
+  timeout      = each.value.glue.timeout_minutes
 
   worker_type       = each.value.glue.worker_type
   number_of_workers = each.value.glue.number_of_workers
@@ -76,6 +79,7 @@ resource "aws_glue_job" "etl" {
   })
 }
 
+# One run of a workflow at a time: a run due while the last one is still going is skipped.
 resource "aws_glue_workflow" "etl" {
   for_each            = var.workflows
   name                = "${var.name_prefix}-${each.key}"

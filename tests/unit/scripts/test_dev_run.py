@@ -170,21 +170,25 @@ def terraform(*loads: Load) -> dict[str, dict[str, str]]:
 
 
 @pytest.mark.parametrize(
-    ("in_files", "in_terraform", "change"),
+    ("in_files", "in_terraform", "difference"),
     [
-        ([DAILY, WEEKLY], [DAILY], "add load-weekly_sales, or the dev entry of its server serving"),
-        ([DAILY], [DAILY, WEEKLY], "remove load-weekly_sales (only Terraform has it)"),
-        ([DAILY], [DAILY._replace(dataset="other")], "correct load-daily_sales (job daily and"),
-        ([DAILY], [DAILY._replace(job="other")], "correct load-daily_sales (job daily and"),
+        ([DAILY, WEEKLY], [DAILY], "load-weekly_sales into the server serving is only in the YAML"),
+        ([DAILY], [DAILY, WEEKLY], "load-weekly_sales is only in Terraform"),
+        (
+            [DAILY],
+            [DAILY._replace(dataset="other")],
+            "loads sales_by_day of the job daily in the YAML files, other of daily in Terraform",
+        ),
+        ([DAILY], [DAILY._replace(job="other")], "sales_by_day of other in Terraform"),
     ],
 )
 def test_loads_that_differ_from_terraform_are_refused(
-    in_files: list[Load], in_terraform: list[Load], change: str
+    in_files: list[Load], in_terraform: list[Load], difference: str
 ) -> None:
     with pytest.raises(SystemExit) as refused:
         dev_run.check_loads(in_files, [], terraform(*in_terraform))
-    assert change in str(refused.value)
-    assert "AMEND:LOADS markers of infra/terraform/main.tf" in str(refused.value)
+    assert difference in str(refused.value)
+    assert "run engineering-automation modify run . on the branch" in str(refused.value)
 
 
 def test_loads_that_agree_with_terraform_pass() -> None:
@@ -192,9 +196,9 @@ def test_loads_that_agree_with_terraform_pass() -> None:
     dev_run.check_loads([], [], {})
 
 
-def test_a_dev_entry_only_terraform_has_is_what_the_message_says_to_remove() -> None:
-    """Removing the load itself would take it from every other environment too."""
-    with pytest.raises(SystemExit, match="remove the dev entry of the server serving, not load-d"):
+def test_a_dev_entry_only_terraform_has_is_named_as_the_servers() -> None:
+    """The load itself may still be wanted in every other environment."""
+    with pytest.raises(SystemExit, match="server serving of load-daily_sales has a dev entry only"):
         dev_run.check_loads([], [DAILY], terraform(DAILY))
 
 
@@ -207,7 +211,7 @@ def loads_region() -> dict[str, Any]:
     region = yaml_check.terraform_parts(main_tf)["AMEND:LOADS"]
     text = re.sub(r"(\w+) += ", r"\1: ", region)
     text = re.sub(r"([^\s{\[,])$", r"\1,", text, flags=re.M)
-    parsed: dict[str, Any] = yaml.safe_load(f"{{{text}}}")
+    parsed: dict[str, Any] = yaml.safe_load("{" + text + "}")
     return parsed
 
 
@@ -245,7 +249,7 @@ def test_the_projects_loads_agree_in_the_yaml_files_main_tf_and_the_entry_script
         del server["cost_per_hour_usd"]
     scripts = {path.stem for path in (dev_run.PACKAGE_DIR / "loads").glob("*.py")} - {"__init__"}
 
-    change = "Change the YAML files, main.tf's AMEND:LOADS and loads/ together"
+    change = "Run engineering-automation modify run . on the branch"
     assert {*in_dev, *elsewhere} == in_terraform, change
     assert servers == region["servers"], change
     assert {load.contract for load in in_terraform} == scripts, change
@@ -402,7 +406,7 @@ def test_the_command_starts_nothing_when_a_job_has_no_glue_job(
 def test_the_command_starts_nothing_when_terraform_lacks_a_load(
     project: FakeGlue, tmp_path: Path
 ) -> None:
-    with pytest.raises(SystemExit, match="add load-daily_sales"):
+    with pytest.raises(SystemExit, match="load-daily_sales into the server serving is only"):
         dev_run.main(command(tmp_path / "report.md"))
     assert project.calls == []
 
@@ -426,7 +430,7 @@ def test_the_dry_run_shows_the_projects_loads_without_calling_aws(
     output = capsys.readouterr().out
     loads, _ = dev_run.read_loads(dev_run.PACKAGE_DIR)
     for load in loads:
-        assert f"{load.name}, as kpi_lakehouse-dev-{load.name}, once {load.job} has" in output
+        assert f"{load.name}, as {dev_run.GLUE_PREFIX}-{load.name}, once {load.job} has" in output
         for name, value in dev_run.load_arguments(
             load, f"s3://<scripts-bucket>/seed/{load.job}"
         ).items():

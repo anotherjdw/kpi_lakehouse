@@ -10,7 +10,12 @@ output "job_arns" {
   value       = { for k, v in aws_glue_job.etl : k => v.arn }
 }
 
-output "workflow_names" {
-  description = "Map of workflow key to the full Glue workflow name, for a trigger another module puts inside a workflow (modules/load)."
-  value       = { for k, v in aws_glue_workflow.etl : k => v.name }
+output "job_workflows" {
+  description = "The full Glue workflow name of each job that runs in one, keyed by job, for the trigger that starts the job's load inside that workflow (modules/load). A job in no workflow is left out."
+  value = merge(
+    merge([
+      for name, workflow in var.workflows : { for job in workflow.jobs : job => aws_glue_workflow.etl[name].name }
+    ]...),
+    { for job, trigger in var.conditional_triggers : job => aws_glue_workflow.etl[trigger.workflow].name },
+  )
 }

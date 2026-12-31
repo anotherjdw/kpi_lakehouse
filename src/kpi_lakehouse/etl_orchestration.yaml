@@ -1,0 +1,21 @@
+# The Glue workflows that run this project's ETL jobs on a schedule. Generation-time input; never
+# deployed: engineering-automation writes them into Terraform.
+#
+# A workflow lists its starting jobs only: jobs with no `job:` source. Every job that reads their
+# outputs, directly or through other jobs, joins the workflow through its own `job:` sources and
+# runs once all the jobs it reads have succeeded in that run; an output's load follows its job.
+# So jobs whose outputs meet in one job must start in the same workflow. A job in no workflow is
+# started by hand, as dim_dates is.
+#
+# After a change here, run `engineering-automation modify run .` on your branch.
+workflows:
+  daily:                             # the workflow's name; it runs on Fridays only
+    # When a run starts: a Glue cron expression, in UTC. A run that would start while the last
+    # one is still going is skipped. In dev the schedule is off.
+    schedule: cron(0 6 ? * FRI *)
+    jobs:                            # the starting jobs, which all start together
+      - categories
+      - customers
+      - fx_rates
+      - products
+      - session_events

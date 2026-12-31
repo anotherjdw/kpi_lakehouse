@@ -128,15 +128,16 @@ resource "aws_glue_job" "load" {
   }
 }
 
-# Starts the load when its ETL job's run succeeds, inside the ETL job's workflow when there is
-# one (var.workflow_name), as every trigger of that workflow: Glue fires a conditional trigger
-# only after a run a trigger started.
+# Starts the load when its ETL job's run succeeds, inside the ETL job's workflow, as every trigger
+# of that workflow: Glue fires a conditional trigger only after a run a trigger started, so a run
+# started by hand starts no load; the next one loads its dates too. Nothing starts a job in no
+# workflow but a person, so its load gets no trigger, which could never fire.
 resource "aws_glue_trigger" "load" {
-  for_each = local.loads
+  for_each = { for name, load in local.loads : name => load if contains(keys(var.job_workflows), load.job) }
 
   name          = "${var.name_prefix}-load-${each.key}"
   type          = "CONDITIONAL"
-  workflow_name = var.workflow_name
+  workflow_name = var.job_workflows[each.value.job]
 
   predicate {
     conditions {

@@ -8,9 +8,10 @@
 #   upload the code, run every job once on its reviewed input rows, then the load of each
 #   output a contract gives a destination, and post the results as one comment, kept up to
 #   date. When every file the pull request changes is one nothing in dev uses (docs, Markdown,
-#   job specs, contracts, source_servers.yaml, destination_servers.yaml), dev-run skips all of
-#   that, passes and says so in the comment. main's ruleset merges a pull request only
-#   when quality and dev-run passed on its latest commit and the branch is up to date with main.
+#   job specs, contracts, FinOps settings, source_servers.yaml, destination_servers.yaml,
+#   etl_orchestration.yaml, revisions), dev-run skips all of that, passes and says so in the
+#   comment. main's ruleset merges a pull request only when quality and dev-run passed on its
+#   latest commit and the branch is up to date with main.
 # On the push to main (the merge):
 #   tree-check (main holds exactly the files whose dev-run passed), then prod (Environment
 #   prod, which waits for a reviewer's approval): plan, apply, upload the code, and activate
@@ -105,6 +106,8 @@ jobs:
             -not -path 'kpi_lakehouse/contracts/*' \
             -not -path 'kpi_lakehouse/source_servers.yaml' \
             -not -path 'kpi_lakehouse/destination_servers.yaml' \
+            -not -path 'kpi_lakehouse/finops_settings.yaml' \
+            -not -path 'kpi_lakehouse/etl_orchestration.yaml' \
             -not \( -path '*/jobs/*' -name '*.yaml' \) \
             | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@
 
@@ -219,11 +222,12 @@ jobs:
           fetch-depth: 2
 
       # The dev run is skipped when every file the pull request changes, against main, is on
-      # this list: nothing dev deploys uses them. Job specs, contracts and the two server files
-      # are generation-time input, left out of the zip (the bootstrap reads the server files too,
-      # but an admin applies it, not this job). The dev run reads which loads there are from
-      # them, but a load itself changes only with main.tf, which isn't on the list. prod still
-      # deploys every merge: its job has no such list. Any other file runs it in full.
+      # this list: nothing dev deploys uses them. Job specs, contracts, the FinOps settings, the
+      # workflows and the two server files are generation-time input, left out of the zip (the
+      # bootstrap reads the server files too, but an admin applies it, not this job). The dev run
+      # reads which loads there are from them, but a load itself changes only with main.tf, which
+      # isn't on the list. prod still deploys every merge: its job has no such list. Any other
+      # file runs it in full.
       - name: List the files the pull request changes
         id: changes
         run: |
@@ -237,7 +241,9 @@ jobs:
               || [[ "$file" == src/kpi_lakehouse/source_servers.yaml ]] \
               || [[ "$file" == src/kpi_lakehouse/destination_servers.yaml ]] \
               || [[ "$file" =~ ^src/kpi_lakehouse/jobs/[^/]+/[^/]+\.yaml$ ]] \
-              || [[ "$file" =~ ^src/kpi_lakehouse/contracts/[^/]+\.yaml$ ]]; then
+              || [[ "$file" =~ ^src/kpi_lakehouse/contracts/[^/]+\.yaml$ ]] \
+              || [[ "$file" == src/kpi_lakehouse/finops_settings.yaml ]] \
+              || [[ "$file" == src/kpi_lakehouse/etl_orchestration.yaml ]]; then
               continue
             fi
             echo "Dev run needed: $file is used in dev."
@@ -291,6 +297,8 @@ jobs:
             -not -path 'kpi_lakehouse/contracts/*' \
             -not -path 'kpi_lakehouse/source_servers.yaml' \
             -not -path 'kpi_lakehouse/destination_servers.yaml' \
+            -not -path 'kpi_lakehouse/finops_settings.yaml' \
+            -not -path 'kpi_lakehouse/etl_orchestration.yaml' \
             -not \( -path '*/jobs/*' -name '*.yaml' \) \
             | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@)
 
@@ -542,6 +550,8 @@ jobs:
             -not -path 'kpi_lakehouse/contracts/*' \
             -not -path 'kpi_lakehouse/source_servers.yaml' \
             -not -path 'kpi_lakehouse/destination_servers.yaml' \
+            -not -path 'kpi_lakehouse/finops_settings.yaml' \
+            -not -path 'kpi_lakehouse/etl_orchestration.yaml' \
             -not \( -path '*/jobs/*' -name '*.yaml' \) \
             | zip -q -X "$GITHUB_WORKSPACE/lib/kpi_lakehouse.zip" -@)
 

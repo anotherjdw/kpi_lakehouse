@@ -3,39 +3,38 @@
 A pre-commit hook runs it on every commit, and CI's `quality` job runs the same hooks on every
 pull request:
 
-    python -m scripts.yaml_check            # check; writes nothing
-    python -m scripts.yaml_check --record   # record the files as they are: `make record-yaml`
+    python -m scripts.yaml_check
 
-It never runs `modify`, calls no model and needs no network. Job specs, contracts and settings
-files are what a person edits; the functions, test data, job code and Terraform maps follow
-from them. Once both sides are in line, `--record` writes a fingerprint of every file of both
-into `revisions/yaml-check.json`, which is committed with them. The check then refuses:
+It only reads: it never runs `modify`, calls no model and needs no network. Job specs, contracts
+and settings files are what a person edits; the functions, test data, job code and Terraform
+maps follow from them. Once both sides are in line, engineering-automation's `modify run` and
+`generate` commands write a fingerprint of every file of both into `revisions/yaml-check.json`,
+which is committed with them. The check then refuses:
 
 1. a contract it can't read, an unfilled skeleton included, and any other YAML file that isn't
    valid YAML;
 2. one of five changes to the columns of a loaded output (a contract with a `destination`) that
    the load can't apply to the dates already in the lake, or to its table's primary key;
 3. a contract whose columns differ from its StructType in `schema_definitions.py`;
-4. a YAML file or a generated file changed, added or removed since the last recording, or a
-   recording that no longer holds every column a loaded output had, as after a revert;
-5. a recording put together from two branches': each side was in line on its own, but nobody has
-   looked at the two together. The record's checksum over its own content tells, and it makes Git
+4. a YAML file or a generated file changed, added or removed since a command recorded it, or a
+   record that no longer holds every column a loaded output had, as after a revert;
+5. a record put together from two branches': each side was in line on its own, but nothing has
+   compared the two together. The record's checksum over its own content tells, and it makes Git
    report a conflict whenever both branches recorded something.
 
 For the second, an output whose contract main doesn't have yet is left out: no older dates of it
-are in the lake. The fourth is left out twice: before a project's first recording, while no
-job, extract or load has code, since nothing can be out of line with the YAML yet; and while a
-merge is being committed, since the recording can see all of main's changes only afterwards.
+are in the lake. The fourth is left out twice: before the project's first job, extract or load
+has code, since nothing can be out of line with the YAML yet; and while a merge is being
+committed, since `modify run` can compare the branch with main only afterwards.
 
 Passing means: both sides were recorded together and neither has changed since. It can't tell
 whether a function does what its description says; the tests compare each function with the
 rows a person reviewed.
 
-`--record` refuses the first three as well, so none of them can be recorded. For the second,
-both compare a contract with the columns recorded last, on this branch and on main. The
+The second compares a contract with the columns recorded last, on this branch and on main. The
 StructType wouldn't show the change, since a commit changes the contract and its StructType
-together. Nor would this branch's recording alone show a revert of a merged change, since that
-takes the recording back too.
+together. Nor would this branch's record alone show a revert of a merged change, since that
+takes the record back too.
 """
 
 import hashlib
@@ -77,19 +76,19 @@ SCHEMA_MODULE = f"{PACKAGE}/utils/schema/schema_definitions.py"
 TERRAFORM_MAIN = "infra/terraform/main.tf"
 # A job's record is revisions/<job>.json, and no job's name holds a hyphen.
 RECORD = "revisions/yaml-check.json"
-RECORD_COMMAND = "make record-yaml"
 MAINS_RECORD = f"git checkout origin/main -- {RECORD}"
+MODIFY_RUN = "engineering-automation modify run ."
 
 # The files a person edits: job specs, contracts and settings files.
 YAML_FILES = re.compile(rf"{PACKAGE}/(jobs/[^/]+/[^/]+|contracts/[^/]+|[^/]+)\.yaml")
 # The files that follow from them, one alternative a line: a job's code; the extracts' and
 # loads' entry scripts; a job's test data; its unit tests; its integration and end-to-end
-# tests. tests/fixtures/extracts/ and tests/unit/runtime/, utils/ and scripts/ belong to no
-# job. The StructType module and main.tf are read in ways of their own.
+# tests. tests/fixtures/extracts/ and loads/, and tests/unit/runtime/, utils/ and scripts/
+# belong to no job. The StructType module and main.tf are read in ways of their own.
 GENERATED_FILES = re.compile(
     rf"{PACKAGE}/jobs/[^/]+/[^/]+\.py"
     rf"|{PACKAGE}/(extracts|loads)/(?!__init__)[^/]+\.py"
-    r"|tests/fixtures/(?!extracts/)[^/]+/[^/]+\.py"
+    r"|tests/fixtures/(?!(extracts|loads)/)[^/]+/[^/]+\.py"
     r"|tests/unit/(?!(runtime|utils|scripts)/)[^/]+/[^/]+\.py"
     r"|tests/integration/test_[^/]+_integration\.py"
     r"|tests/end_to_end/test_[^/]+_e2e\.py"
@@ -172,7 +171,7 @@ class Findings:
         unreadable: Files that can't be read.
         breaking: Changes to a loaded output the load can't apply.
         struct_types: Contracts that differ from their StructType.
-        unrecorded: Files changed, added or removed since the last recording.
+        unrecorded: Files changed, added or removed since they were recorded last.
     """
 
     unreadable: list[str] = field(default_factory=list)
@@ -193,24 +192,17 @@ def fingerprint(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()[:12]
 
 
-def list_files(root: Path, *, new_files: bool) -> list[str]:
+def list_files(root: Path) -> list[str]:
     """List the project's files as Git knows them, so files outside the commit don't count.
 
     Args:
         root: The project's folder.
-        new_files: Also list files not added to Git yet, as the recording does: it runs before
-            `git add`.
 
     Returns:
         The paths of the files that exist, relative to the project's folder, sorted.
     """
-    options = ["--others", "--exclude-standard"] if new_files else []
     listed = subprocess.run(
-        ["git", "ls-files", "-z", "--cached", *options],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        check=True,
+        ["git", "ls-files", "-z"], cwd=root, capture_output=True, text=True, check=True
     ).stdout
     return sorted({path for path in listed.split("\0") if path and (root / path).is_file()})
 
@@ -240,8 +232,8 @@ def yaml_fingerprint(document: Mapping[str, Any]) -> str:
     """Give a YAML file's fingerprint, from what it says rather than how it is written.
 
     Comments, blank lines and the order of keys don't count. Neither does a job spec's
-    `review:` value: it is pasted in after the test data is final, and recording it would
-    make every review ask for a new recording.
+    `review:` value: it is pasted in after the test data is final, and counting it would
+    make every review ask for another `modify run`.
 
     Args:
         document: The file's content.
@@ -630,7 +622,7 @@ def merging(root: Path) -> bool:
 
 
 def read_record(path: Path) -> Snapshot | None:
-    """Read what the last recording wrote.
+    """Read what engineering-automation recorded last.
 
     Args:
         path: The record's file.
@@ -639,8 +631,8 @@ def read_record(path: Path) -> Snapshot | None:
         The files as they were recorded, or None when nothing was recorded yet.
 
     Raises:
-        UnreadableError: If the file isn't a record, or not one recording's: a merge can put two
-            branches' records together without a conflict in any line.
+        UnreadableError: If the file isn't a record, or not one a command wrote: a merge can put
+            two branches' records together without a conflict in any line.
     """
     if not path.is_file():
         return None
@@ -648,15 +640,14 @@ def read_record(path: Path) -> Snapshot | None:
     snapshot = parse_record(text)
     if json.loads(text).get("checksum") != checksum(snapshot):
         raise UnreadableError(
-            "it isn't what one recording wrote, as after a merge that took parts of two "
-            f"branches' records. Take main's whole file ({MAINS_RECORD}), then run "
-            f"{RECORD_COMMAND}, after the merge is committed"
+            "it isn't what one command wrote, as after a merge that took parts of two branches' "
+            f"records. Run {MAINS_RECORD}, commit the merge if you haven't, then run {MODIFY_RUN}"
         )
     return snapshot
 
 
 def checksum(snapshot: Snapshot) -> str:
-    """Give the fingerprint of a recording as a whole, which its record holds beside it.
+    """Give the fingerprint of a record as a whole, which it holds beside its content.
 
     Args:
         snapshot: The files and columns recorded.
@@ -685,33 +676,17 @@ def parse_record(text: str) -> Snapshot:
         return Snapshot(**parts)
     except (ValueError, TypeError) as exc:
         raise UnreadableError(
-            f"it isn't a record; after a merge conflict, take main's whole file ({MAINS_RECORD}), "
-            f"then run {RECORD_COMMAND}, after the merge is committed"
+            f"it isn't a record; after a merge conflict, run {MAINS_RECORD}, commit the merge, "
+            f"then run {MODIFY_RUN}"
         ) from exc
 
 
-def write_record(path: Path, snapshot: Snapshot) -> None:
-    """Write the record, one line per file, with the checksum over all of them.
-
-    Two branches that both recorded something changed the checksum's line, so Git reports a
-    conflict when they are merged, whatever else they changed.
-
-    Args:
-        path: The record's file.
-        snapshot: The files as they are.
-    """
-    path.parent.mkdir(exist_ok=True)
-    content = {"checksum": checksum(snapshot), **vars(snapshot)}
-    path.write_text(json.dumps(content, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-
-def unrecorded_changes(now: Mapping[str, str], recorded: Mapping[str, str], gone: str) -> list[str]:
-    """Name every file that differs from its last recording.
+def unrecorded_changes(now: Mapping[str, str], recorded: Mapping[str, str]) -> list[str]:
+    """Name every file that differs from what was recorded.
 
     Args:
         now: The files as they are, path to fingerprint.
         recorded: The files as they were recorded.
-        gone: What to say of a file that is recorded but no longer there.
 
     Returns:
         One line per file, saying whether it is changed, new or gone.
@@ -721,7 +696,7 @@ def unrecorded_changes(now: Mapping[str, str], recorded: Mapping[str, str], gone
         if path not in recorded:
             lines.append(f"{path} (new)")
         elif path not in now:
-            lines.append(f"{path} ({gone})")
+            lines.append(f"{path} (recorded, but not in the commit: deleted, or not added to Git)")
         elif now[path] != recorded[path]:
             lines.append(f"{path} (changed)")
     return lines
@@ -730,12 +705,12 @@ def unrecorded_changes(now: Mapping[str, str], recorded: Mapping[str, str], gone
 def outdated_columns(now: Snapshot, recorded: Snapshot) -> list[str]:
     """Name every loaded output whose recorded columns are wrong though its contract is recorded.
 
-    A revert of a merged change takes the recording back with the contract, so their fingerprints
-    agree, but the dates loaded in between still hold a column the recording has forgotten.
+    A revert of a merged change takes the record back with the contract, so their fingerprints
+    agree, but the dates loaded in between still hold a column the record has forgotten.
 
     Args:
         now: The files as they are, with the columns `examine` worked out from main's too.
-        recorded: The last recording.
+        recorded: The record.
 
     Returns:
         One line per output; a contract that changed is left to `unrecorded_changes`.
@@ -745,10 +720,7 @@ def outdated_columns(now: Snapshot, recorded: Snapshot) -> list[str]:
         path = f"{PACKAGE}/contracts/{name}{CONTRACT_SUFFIX}"
         same_contract = now.files.get(path) == recorded.files.get(path)
         if same_contract and columns != recorded.loaded_columns.get(name):
-            lines.append(
-                f"{RECORD} (its columns of {name}: out of date, as after a revert; run git fetch "
-                "before recording)"
-            )
+            lines.append(f"{RECORD} (its columns of {name}: out of date, as after a revert)")
     return lines
 
 
@@ -758,7 +730,7 @@ def examine(root: Path, files: list[str], recorded: Snapshot | None) -> tuple[Sn
     Args:
         root: The project's folder.
         files: The project's files, from `list_files`.
-        recorded: The last recording, or None.
+        recorded: The record, or None.
 
     Returns:
         The files as they are, and the findings; what was recorded is compared by the caller.
@@ -847,32 +819,44 @@ def examine(root: Path, files: list[str], recorded: Snapshot | None) -> tuple[Sn
     return now, findings
 
 
-def report(findings: Findings) -> str:
+def report(findings: Findings, *, in_merge: bool = False) -> str:
     """Write the findings for the person committing, each kind with what to do about it.
 
     Args:
         findings: What the check refuses.
+        in_merge: Whether the commit is a merge's, before which `modify run` can't run.
 
     Returns:
         The text; empty when there is nothing to refuse.
     """
+    struct_types = (
+        "The contract and its StructType differ. On your branch, run "
+        f"{MODIFY_RUN}, or, for a job without code yet, engineering-automation generate "
+        "create-job . <job>:"
+    )
+    if in_merge:
+        struct_types = (
+            "After this merge, the contract and its StructType differ. Commit the merge with "
+            f"SKIP=yaml-check git commit, then run {MODIFY_RUN} and commit what it changes:"
+        )
     kinds = [
-        (findings.unreadable, "Can't be read. Fix the file:"),
+        (
+            findings.unreadable,
+            "Can't be read. Fix the file, or fill it in. To save unfinished work, commit with "
+            "SKIP=yaml-check git commit:",
+        ),
         (
             findings.breaking,
             "A loaded output can't take this change, not even to undo or revert an earlier one. "
             "Change the contract:",
         ),
-        (
-            findings.struct_types,
-            f"The contract and its StructType differ. Change {SCHEMA_MODULE} to match:",
-        ),
+        (findings.struct_types, struct_types),
         (
             findings.unrecorded,
-            "Changed since the last recording. Bring the YAML, the functions, the test data "
-            f"and Terraform in line with each other, run {RECORD_COMMAND}, then git add "
-            f"{RECORD} and every file you changed. If they are recorded already, one of them "
-            "still has edits that aren't added:",
+            "Changed since the YAML and the files that follow from it were last in line. On your "
+            f"branch, run {MODIFY_RUN}, or, for a job you are still creating, the generate "
+            f"command it needs next. Then git add {RECORD} and every file it changed. If you just "
+            "ran it, one of these files isn't added yet:",
         ),
     ]
     return "\n\n".join(
@@ -883,7 +867,7 @@ def report(findings: Findings) -> str:
 
 
 def check(root: Path) -> int:
-    """Check the files of the commit, or of the checkout in CI, against the last recording.
+    """Check the files of the commit, or of the checkout in CI, against the record.
 
     Args:
         root: The project's folder.
@@ -891,7 +875,7 @@ def check(root: Path) -> int:
     Returns:
         The exit code: 0 when there is nothing to refuse, else 1.
     """
-    files = list_files(root, new_files=False)
+    files = list_files(root)
     recorded, problem = None, ""
     try:
         recorded = read_record(root / RECORD) if RECORD in files else None
@@ -904,72 +888,20 @@ def check(root: Path) -> int:
     elif in_merge or (recorded is None and not any(map(GENERATED_FILES.fullmatch, files))):
         pass
     elif recorded is None:
-        findings.unrecorded.append(f"{RECORD} (not in the commit: run {RECORD_COMMAND})")
+        findings.unrecorded.append(f"{RECORD} (not in the commit)")
     else:
-        gone = "recorded, but not in the commit: deleted, or not added to Git"
-        findings.unrecorded += unrecorded_changes(now.files, recorded.files, gone)
+        findings.unrecorded += unrecorded_changes(now.files, recorded.files)
         findings.unrecorded += outdated_columns(now, recorded)
-    text = report(findings)
+    text = report(findings, in_merge=in_merge)
     print(f"YAML check: refused.\n\n{text}" if text else "YAML check: passed.")
     if in_merge and not text:
         print(
             f"This commit is a merge, so the files weren't compared with {RECORD}. After it, run "
-            f"{RECORD_COMMAND} and commit the record: until then, the pull request's quality "
+            f"{MODIFY_RUN} and commit what it changes: until then, the pull request's quality "
             "check refuses it."
         )
     return 1 if text else 0
 
 
-def record(root: Path) -> int:
-    """Record the files as they are, unless one can't be read or breaks a rule of its own.
-
-    It can't tell whether a function, a test row or a Terraform value matches the YAML, so it
-    lists what it records: each file is the person's word that it does.
-
-    Args:
-        root: The project's folder.
-
-    Returns:
-        The exit code: 0 when recorded, else 1, with the record left as it was.
-    """
-    try:
-        recorded = read_record(root / RECORD)
-    except UnreadableError as exc:
-        print(f"Not recorded.\n\n{report(Findings(unreadable=[f'{RECORD}: {exc}.']))}")
-        return 1
-    now, findings = examine(root, list_files(root, new_files=True), recorded)
-    text = report(findings)
-    if text:
-        print(f"Not recorded.\n\n{text}")
-        return 1
-    old = recorded or Snapshot()
-    changes = unrecorded_changes(now.files, old.files, "deleted") + outdated_columns(now, old)
-    write_record(root / RECORD, now)
-    if recorded is None:
-        print(f"Recorded {len(changes)} files for the first time.")
-    elif changes:
-        print("Recorded, as in line with each other:")
-        print("\n".join(f"  - {line}" for line in changes))
-    else:
-        print("Nothing changed since the last recording.")
-    print(f"Commit {RECORD} together with the files you changed.")
-    return 0
-
-
-def main(arguments: list[str]) -> int:
-    """Run the check, or the recording with `--record`.
-
-    Args:
-        arguments: The command line's arguments.
-
-    Returns:
-        The exit code.
-    """
-    if arguments not in ([], ["--record"]):
-        print("Usage: python -m scripts.yaml_check [--record]")
-        return 2
-    return record(ROOT) if arguments else check(ROOT)
-
-
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(check(ROOT))

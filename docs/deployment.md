@@ -17,8 +17,8 @@ ruff, ruff format, mypy and the YAML check, as CI's `quality` job does. The hook
 `mypy` and `python` on your `PATH`, so commit from a shell where `.venv` is active. In a folder that isn't a git
 repository yet, it says so instead: run `git init`, then `.venv/bin/pre-commit install`. When a
 hook rewrites a file (ruff format wraps a long line, for example), the commit stops; `git add`
-the file and commit again. If it is a file the YAML check covers, run `make record-yaml` before
-that `git add`. The YAML check runs on every `git commit`, so "Executable `python` not found" means
+the file and commit again. If it is a file the YAML check covers, run
+`engineering-automation modify run .` before that `git add`. The YAML check runs on every `git commit`, so "Executable `python` not found" means
 `.venv` isn't active.
 
 ### The YAML check
@@ -31,35 +31,37 @@ parts of `main.tf` between the `AMEND` markers. The check only reads files; it n
 
 After a change to any of them:
 
-1. Bring the YAML, the functions, the test data and Terraform in line with each other.
+1. Run `engineering-automation modify run .` on your branch. It brings the functions, the test data and
+   Terraform in line with the YAML, and records every file for the check once nothing failed.
 2. If the test data changed, review it and set the job's `review:` value (`make review JOB=<job>`).
-3. Run `make record-yaml`. It lists every file it records. Read the list: it can't tell whether
-   a function or a Terraform value matches the YAML, so each file on it is your word that it does.
-4. `git add` your files and `revisions/yaml-check.json`, then commit.
+3. `git add` your files and `revisions/yaml-check.json`, then commit.
+
+When you undo a change to the YAML, run `modify run` again: Terraform may hold the change already.
 
 It also refuses a contract it can't read, an unfilled skeleton included, a contract that differs
 from its StructType, and five changes to the columns of a loaded output (see the README's
-"Changing the columns of a loaded output"). `make record-yaml` refuses those too.
+"Changing the columns of a loaded output"). `modify run` refuses four of those five before it changes
+anything; no command accepts a contract with the fifth, an optional column in a loaded output's key.
 
-- **After merging `main` into a branch,** run `make record-yaml` once the merge is committed, then commit
-  the record. When both branches recorded something, Git always reports a conflict in
+- **After merging `main` into a branch,** run `engineering-automation modify run .` once the merge is committed,
+  then commit what it changes. When both branches recorded something, Git always reports a conflict in
   `revisions/yaml-check.json`, since the record holds a checksum over itself: each side was in line on its
-  own, but nobody has checked the two together. Take `main`'s whole file
+  own, but nothing has compared the two together. Take `main`'s whole file
   (`git checkout origin/main -- revisions/yaml-check.json`), which holds the columns a loaded output has in
   `prod`; the check refuses one put together from both sides. GitHub's "Update branch" button can't resolve
   that conflict, so merge on your machine. While a merge is being committed, the check doesn't compare the
-  files with the record, because the recording can see all of `main`'s changes only afterwards. It still refuses a file it can't read and a
+  files with the record, because `modify run` can compare the branch with `main` only afterwards. It still refuses a file it can't read and a
   forbidden column change, and `quality` refuses the pull request until the record is right.
 - **While rebasing onto `main`,** take `main`'s whole file with the same command. Git
-  runs no hook in a rebase, so run `make record-yaml` before `git rebase --continue`.
+  runs no hook in a rebase, so run `engineering-automation modify run .` once the rebase is done, and commit what it changes.
 - **After `git revert`, or a merge Git completes without conflicts,** Git has run no hook either. Run
   `python -m scripts.yaml_check` yourself, or the pull request's `quality` check is the first to tell you.
-  If you reverted a pull request that added a column to a loaded output, run `git fetch`, then `make record-yaml`,
-  and commit the record: dates loaded in between still hold that column, so it has to stay recorded, as removed.
-  Without the fetch, the recording compares with an older `main` and finds nothing to change.
-- **To commit only part of your work,** stash the rest before you record (`git add` the part, then
-  `git stash -k -u`). `make record-yaml` records the files as they are on disk, unstaged edits and
-  new files included, while the check looks at what is being committed.
+  If you reverted a pull request that added a column to a loaded output, run
+  `engineering-automation modify run .` and commit the record: dates loaded in between still hold that
+  column, so it has to stay recorded, as removed.
+- **To commit only part of your work,** stash the rest first (`git add` the part, then
+  `git stash -k -u`), then run `engineering-automation modify run .`. It records the files as they are on
+  disk, unstaged edits and new files included, while the check looks at what is being committed.
 - **In a Git worktree,** run `make install` there first. Otherwise the check reads the load's rule
   from the checkout `.venv` was made in.
 - **To save unfinished work,** `SKIP=yaml-check git commit` leaves this one check out. The pull
@@ -96,7 +98,7 @@ each load's run arguments without calling AWS.
 The loads stand in three places: the YAML files, `main.tf` between its `AMEND:LOADS` markers, and the entry scripts in
 `loads/`. When a load, its server or any of a server's settings differs between them, a test in `quality` fails and shows
 the difference; `dev-run` compares the loads with what Terraform applied once more, and starts nothing when they differ.
-Bring them in line, run `make record-yaml`, commit and push.
+Run `engineering-automation modify run .` on the branch, then commit and push.
 
 **One-time setup (admin), before the first push:** the jobs that assume an AWS role fail until this setup is complete.
 

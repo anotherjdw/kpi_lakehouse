@@ -1,7 +1,7 @@
 """The dev run: every job once in the dev environment, on its own reviewed rows, then its load.
 
 CI's dev-run job runs it as its last step, after applying the Terraform to dev and uploading
-the code (environments spec §3.3):
+the code:
 
     python -m scripts.dev_run --scripts-bucket <bucket> --glue-jobs '<glue_job_names>' \
         --load-jobs '<load_jobs>' --report <file>
@@ -45,10 +45,10 @@ POLL_SECONDS = 30
 # Glue's run states before a run ends; every other state is final.
 RUNNING_STATES = {"STARTING", "RUNNING", "STOPPING", "WAITING"}
 # dev's own Glue log groups (--custom-logGroup-prefix, modules/finops in the main stack).
-LOG_GROUPS = "/aws-glue/kpi_lakehouse-dev/output and /aws-glue/kpi_lakehouse-dev/error"
 # What Terraform puts before a load's name in its Glue job's name (modules/load); the dry run
-# shows it, a real run takes the names from Terraform.
+# shows it, a real run takes the names from Terraform. It names dev's log groups too.
 GLUE_PREFIX = "kpi_lakehouse-dev"
+LOG_GROUPS = f"/aws-glue/{GLUE_PREFIX}/output and /aws-glue/{GLUE_PREFIX}/error"
 
 
 class RunResult(NamedTuple):
@@ -169,7 +169,7 @@ def load_arguments(load: Load, seed_uri: str) -> dict[str, str]:
 
     Args:
         load: The load.
-        seed_uri: Its job's seed folder, e.g. s3://<bucket>/seed/kpi_daily_sales.
+        seed_uri: Its job's seed folder, e.g. s3://<bucket>/seed/daily_orders.
 
     Returns:
         The arguments, by name with their leading --.
@@ -411,38 +411,34 @@ def check_loads(
             contract and dataset.
 
     Raises:
-        SystemExit: Naming each load, the side it is missing from and where to change it.
+        SystemExit: Naming each difference and the command that mends it.
     """
     in_files = {load.name: load for load in loads}
     in_terraform = {f"load-{entry['contract']}": (job, entry) for job, entry in load_jobs.items()}
     no_dev_entry = {load.name: load.server for load in elsewhere}
-    changes = []
+    differences = []
     for name in sorted(in_files.keys() | in_terraform.keys()):
         if name not in in_terraform:
             server = in_files[name].server
-            changes.append(
-                f"add {name}, or the dev entry of its server {server} (only the YAML files have it)"
-            )
+            differences.append(f"{name} into the server {server} is only in the YAML files")
         elif name in no_dev_entry:
-            changes.append(
-                f"remove the dev entry of the server {no_dev_entry[name]}, not {name} itself "
-                "(only Terraform has that entry)"
+            differences.append(
+                f"the server {no_dev_entry[name]} of {name} has a dev entry only in Terraform"
             )
         elif name not in in_files:
-            changes.append(f"remove {name} (only Terraform has it)")
+            differences.append(f"{name} is only in Terraform")
         else:
             load, (job, entry) = in_files[name], in_terraform[name]
             if (load.job, load.dataset) != (job, entry["dataset"]):
-                changes.append(
-                    f"correct {name} (job {load.job} and dataset {load.dataset} in the YAML "
-                    f"files, {job} and {entry['dataset']} in Terraform)"
+                differences.append(
+                    f"{name} loads {load.dataset} of the job {load.job} in the YAML files, "
+                    f"{entry['dataset']} of {job} in Terraform"
                 )
-    if changes:
+    if differences:
         raise SystemExit(
-            "The YAML files and Terraform disagree about the loads, so nothing was started. "
-            f"Between the AMEND:LOADS markers of infra/terraform/main.tf: {'; '.join(changes)}. "
-            "If the YAML is the mistake, correct the contract's destination or "
-            "destination_servers.yaml instead. Then run make record-yaml, commit and push."
+            "The YAML files and Terraform disagree about the loads, so nothing was started: "
+            f"{'; '.join(differences)}. If the YAML is right, run engineering-automation modify "
+            "run . on the branch, which writes it into Terraform, commit and push."
         )
 
 
