@@ -891,7 +891,13 @@ def test_two_branches_recordings_never_merge_unnoticed(
     assert record(project)
     commit(project, "Raise the budget")
     git(project, "switch", "ours")
-    merged = subprocess.run(["git", "merge", "theirs"], cwd=project, capture_output=True, text=True)
+    # CI's runner has no Git identity, which a merge needs as a commit does.
+    merged = subprocess.run(
+        ["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "merge", "theirs"],
+        cwd=project,
+        capture_output=True,
+        text=True,
+    )
     assert f"Merge conflict in {RECORD}" in merged.stdout
 
     # Put together by hand, with each side's own line, it still isn't one command's.
@@ -925,7 +931,10 @@ def merge(project: Path) -> Path:
     commit(project, "Raise the budget")
     git(project, "update-ref", "refs/remotes/origin/main", "HEAD")
     git(project, "switch", "timeout")
-    subprocess.run(["git", "merge", "--no-commit", "budget"], cwd=project, capture_output=True)
+    identity = ["-c", "user.name=T", "-c", "user.email=t@example.com"]
+    subprocess.run(
+        ["git", *identity, "merge", "--no-commit", "budget"], cwd=project, capture_output=True
+    )
     assert (project / ".git/MERGE_HEAD").is_file()
     git(project, "checkout", "budget", "--", str(RECORD))
     return project
