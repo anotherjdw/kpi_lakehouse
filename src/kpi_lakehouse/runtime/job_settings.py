@@ -167,7 +167,7 @@ class _RecordOnce:
         Glue starts billing a run before the script opens its record, so the record's own
         duration leaves out the run's start-up. The run's start is read from Glue once, here;
         when it can't be read, or in a local run with no run id, the record's own duration
-        is used, and the estimate runs low.
+        is used; the estimate then runs low, so the record no longer calls it an upper bound.
 
         Args:
             duration_seconds: The record's own duration, from `job_run` opening it.
@@ -176,10 +176,12 @@ class _RecordOnce:
             The seconds since Glue started the run, never fewer than `duration_seconds`.
         """
         if not (self.record.glue_job_name and self.record.glue_run_id):
+            self.record.estimate_is_upper_bound = False
             return duration_seconds
         region = self.topic_arn.split(":")[3] if self.topic_arn else None
         started = run_started_on(self.record.glue_job_name, self.record.glue_run_id, region)
         if started is None:
+            self.record.estimate_is_upper_bound = False
             return duration_seconds
         return max((datetime.now(UTC) - started).total_seconds(), duration_seconds)
 

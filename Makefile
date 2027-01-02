@@ -1,4 +1,4 @@
-.PHONY: install test test-unit test-integration test-e2e lint format typecheck check fmt plan package clean precommit review record-yaml
+.PHONY: install test test-unit test-integration test-e2e lint format typecheck check fmt plan package clean precommit review
 
 # Glue 5.0 runs Python 3.11; every target uses the tools in .venv, built from it.
 PYTHON := python3.11
@@ -40,11 +40,6 @@ check: precommit test
 review:
 	$(BIN)/python -m tests.review $(JOB)
 
-# Records that the YAML, the functions, the test data and Terraform are in line with each
-# other, for the YAML check of every commit. Run it once they are, before git add.
-record-yaml:
-	$(BIN)/python -m scripts.yaml_check --record
-
 fmt:
 	terraform fmt -recursive infra/terraform/
 
@@ -62,6 +57,8 @@ package:
 	  -not -path 'kpi_lakehouse/contracts/*' \
 	  -not -path 'kpi_lakehouse/source_servers.yaml' \
 	  -not -path 'kpi_lakehouse/destination_servers.yaml' \
+	  -not -path 'kpi_lakehouse/finops_settings.yaml' \
+	  -not -path 'kpi_lakehouse/etl_orchestration.yaml' \
 	  -not \( -path '*/jobs/*' -name '*.yaml' \) \
 	  | zip -q -X "$(CURDIR)/lib/kpi_lakehouse.zip" -@
 

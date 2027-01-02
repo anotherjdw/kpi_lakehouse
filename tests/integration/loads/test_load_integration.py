@@ -35,6 +35,7 @@ from tests.fixtures.kpi_return_rate import expected as return_expected
 from tests.integration.loads.conftest import (
     DB_NAME,
     LOGIN,
+    OTHER_SCHEMA,
     SCHEMA,
     Background,
     Loads,
@@ -466,6 +467,184 @@ def test_a_table_no_contract_loads_is_dropped_and_a_hand_made_one_kept(
     assert loads.dropped_lines == ["LOAD_DROPPED load-kpi_daily_sales tables=1 views=1"]
 
 
+def test_a_run_started_to_rebuild_reads_every_folder_again(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """`--REBUILD true` mends a table changed from outside, which nothing else would notice."""
+    loads.write_output(DAILY, written_daily_rows(), WRITTEN)
+    loads.run(DAILY, FIRST_RUN)
+    serving.run(f"DELETE FROM {SCHEMA}.{DAILY.table}")
+    assert loads.run(DAILY, NEXT_RUN)["metrics"]["rebuilt"] is False
+    assert loaded(serving, DAILY.table) == []
+
+    record = loads.run(DAILY, NEXT_RUN, options=("--REBUILD", "true"))
+
+    assert record["metrics"]["rebuilt"] is True
+    assert loaded(serving, DAILY.table) == rows_of(written_daily_rows())
+
+
+def test_a_table_moved_away_and_back_is_rebuilt(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """The dates loaded elsewhere meanwhile must reach a table left in the first schema."""
+    rows = written_daily_rows()
+    loads.write_output(DAILY, rows[:1], WRITTEN)
+    loads.run(DAILY, FIRST_RUN)
+    loads.write_output(DAILY, rows, NEXT_WRITTEN)
+    assert loads.run(DAILY, NEXT_RUN, schema=OTHER_SCHEMA)["metrics"]["rebuilt"] is True
+
+    record = loads.run(DAILY, NEXT_RUN)
+
+    assert record["metrics"]["rebuilt"] is True
+    assert loaded(serving, DAILY.table) == rows_of(rows)
+
+
+def test_another_projects_load_is_refused_and_drops_nothing(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """Its keep list holds only its own tables, so its clean-up would drop this project's."""
+    loads.write_output(DAILY, written_daily_rows(), WRITTEN)
+    loads.write_output(RETURNS, OUTPUT_ROWS[RETURNS.table], WRITTEN)
+    loads.run(DAILY, FIRST_RUN)
+
+    with pytest.raises(ValueError, match="belongs to the loads of shop test"):
+        loads.run(RETURNS, FIRST_RUN, project="web")
+
+    assert table_names(serving) == [DAILY.table]
+    assert loads.dropped_lines == []
+
+
+def test_a_drop_run_drops_the_own_table_with_its_views_and_no_other(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """CI's run before a deployment deletes the load; one that finds nothing left to drop, as
+    when the deployment is run again, succeeds too."""
+    for load in (DAILY, RETURNS):
+        loads.write_output(load, OUTPUT_ROWS[load.table], WRITTEN)
+        loads.run(load, FIRST_RUN, keep=[DAILY.table, RETURNS.table])
+    serving.run("CREATE SCHEMA reporting")
+    serving.run(f"CREATE VIEW reporting.daily AS SELECT * FROM {SCHEMA}.kpi_daily_sales")
+
+    record = loads.drop(DAILY)
+
+    assert record["status"] == "SUCCEEDED"
+    assert record["metrics"]["tables_dropped"] == [f"{SCHEMA}.{DAILY.table}"]
+    assert record["metrics"]["views_dropped"] == ["reporting.daily"]
+    assert table_names(serving) == [RETURNS.table]
+    again = loads.drop(DAILY)
+    assert again["status"] == "SUCCEEDED"
+    assert again["metrics"]["tables_dropped"] == []
+    assert loads.dropped_lines == ["LOAD_DROPPED load-kpi_daily_sales tables=1 views=1"]
+
+
+def test_a_run_between_the_drop_and_the_apply_builds_nothing(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """Its ETL job started it before Terraform moved the load away."""
+    loads.write_output(DAILY, written_daily_rows(), WRITTEN)
+    loads.run(DAILY, FIRST_RUN)
+    loads.drop(DAILY, NEXT_RUN)
+
+    late = loads.run(DAILY, NEXT_RUN + timedelta(minutes=5), write_keep=False)
+
+    assert (late["status"], late["metrics"]["skipped_after_drop"]) == ("SUCCEEDED", True)
+    assert table_names(serving) == []
+    # The moved load isn't held back in its new place.
+    moved = loads.run(DAILY, NEXT_RUN + timedelta(minutes=9), write_keep=False, schema=OTHER_SCHEMA)
+    assert moved["metrics"]["rebuilt"] is True
+
+
+@pytest.mark.parametrize(
+    ("minutes", "write_keep", "options"),
+    [
+        pytest.param(9, True, (), id="an apply has written the keep list since"),
+        pytest.param(61, False, (), id="the deployment was abandoned"),
+        pytest.param(9, False, ("--REBUILD", "true"), id="a rebuild asked for by hand"),
+    ],
+)
+def test_a_dropped_table_is_built_again_once_it_should_be(
+    loads: Loads,
+    serving: pg8000.native.Connection,
+    minutes: int,
+    write_keep: bool,
+    options: tuple[str, ...],
+) -> None:
+    loads.write_output(DAILY, written_daily_rows(), WRITTEN)
+    loads.run(DAILY, FIRST_RUN)
+    loads.drop(DAILY, NEXT_RUN)
+
+    loads.run(DAILY, NEXT_RUN + timedelta(minutes=minutes), write_keep=write_keep, options=options)
+
+    assert loaded(serving, DAILY.table) == rows_of(written_daily_rows())
+
+
+def test_a_drop_run_leaves_a_table_no_load_built_and_a_missing_schema_alone(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """Without a load's comment the table is someone else's; without the schema, none is left."""
+    assert loads.drop(DAILY)["metrics"]["tables_dropped"] == []
+    assert not schema_exists(serving)
+    serving.run(f"CREATE SCHEMA {SCHEMA} AUTHORIZATION {LOGIN}")
+    serving.run(f"CREATE TABLE {SCHEMA}.{DAILY.table} (note text)")
+
+    assert loads.drop(DAILY)["metrics"]["tables_dropped"] == []
+    assert table_names(serving) == [DAILY.table]
+
+
+def test_a_drop_run_leaves_another_projects_schema_alone(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    loads.write_output(DAILY, written_daily_rows(), WRITTEN)
+    loads.run(DAILY, FIRST_RUN)
+
+    record = loads.drop(DAILY, project="web")
+
+    # A load of web can't have built a table there, so a failure would only stop the deployment
+    # that gives it a schema of its own.
+    assert (record["status"], record["metrics"]["tables_dropped"]) == ("SUCCEEDED", [])
+    assert table_names(serving) == [DAILY.table]
+
+
+def test_a_drop_run_finds_nothing_in_a_database_that_doesnt_exist(loads: Loads) -> None:
+    """As after a mistyped name, whose correction moves the load away from it."""
+    record = loads.drop(DAILY, database="shpo")
+
+    assert (record["status"], record["metrics"]["tables_dropped"]) == ("SUCCEEDED", [])
+
+
+def test_a_drop_that_fails_is_accepted_only_where_no_load_ever_finished(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    """A login nobody has created can't have built a table; once a load has finished, it did."""
+    record = loads.drop(DAILY, WRITTEN, login="load_missing")
+    assert (record["status"], record["metrics"]["tables_dropped"]) == ("SUCCEEDED", [])
+
+    loads.write_output(DAILY, written_daily_rows(), WRITTEN)
+    loads.run(DAILY, FIRST_RUN)
+    with pytest.raises(Exception, match="load_missing"):
+        loads.drop(DAILY, login="load_missing")
+    assert loads.records[-1]["status"] == "FAILED"
+    assert table_names(serving) == [DAILY.table]
+
+    # Finished somewhere else since, after a move, says nothing about this place.
+    loads.run(DAILY, NEXT_RUN, schema=OTHER_SCHEMA)
+    assert loads.drop(DAILY, login="load_missing")["status"] == "SUCCEEDED"
+
+
+def test_a_drop_run_clears_what_a_failed_run_left(
+    loads: Loads, serving: pg8000.native.Connection
+) -> None:
+    loads.write_output(DAILY, written_daily_rows(), WRITTEN)
+    loads.run(DAILY, FIRST_RUN)
+    login = as_login(loads.server)
+    login.run(f"CREATE TABLE {SCHEMA}.{DAILY.table}__staging (note text)")
+    login.close()
+
+    loads.drop(DAILY)
+
+    assert table_names(serving) == []
+
+
 def test_views_on_a_rebuilt_table_are_dropped_with_it_and_listed(
     loads: Loads, serving: pg8000.native.Connection
 ) -> None:
@@ -553,7 +732,7 @@ def test_the_clean_up_reads_the_keep_list_an_apply_wrote_during_the_run(
 
     def and_an_apply_meanwhile(*args: Any) -> None:
         replace_dates(*args)
-        loads.write_keep([DAILY.table, RETURNS.table])
+        loads.write_keep([DAILY.table, RETURNS.table], FIRST_RUN)
 
     monkeypatch.setattr(load_module, "replace_dates", and_an_apply_meanwhile)
 
@@ -936,7 +1115,7 @@ def test_a_keep_list_that_loses_the_load_own_table_during_the_run_drops_nothing(
 
     def and_a_wrong_list_meanwhile(*args: Any) -> None:
         replace_dates(*args)
-        loads.write_keep([RETURNS.table])
+        loads.write_keep([RETURNS.table], NEXT_RUN)
 
     monkeypatch.setattr(load_module, "replace_dates", and_a_wrong_list_meanwhile)
     lines_before = len(loads.dropped_lines)

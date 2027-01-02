@@ -1,7 +1,7 @@
 # modules/extract/variables.tf
 
 variable "name_prefix" {
-  description = "Prefix applied to the extracts' Glue jobs, trigger, connection and security group (typically '<data_product>-<environment>')."
+  description = "Prefix of the extracts' Glue jobs, trigger and connection, and of the security group looked up for each cluster (typically '<data_product>-<environment>')."
   type        = string
 }
 
@@ -44,6 +44,12 @@ variable "extracts" {
     condition     = alltrue([for extract in values(var.extracts) : contains(keys(var.servers), extract.server)])
     error_message = "Each extract's server must be a key of servers."
   }
+}
+
+variable "cost_per_hour_usd" {
+  description = "What an hour of an extract's run costs in USD at its 2 G.1X workers on Flex, from engineering-automation's price table: every extract's --COST_PER_HOUR_USD, which its run record turns into a cost estimate. Written by engineering-automation with the first extract; null without one."
+  type        = string
+  default     = null
 }
 
 variable "role_arn" {

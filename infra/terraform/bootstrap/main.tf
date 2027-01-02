@@ -68,6 +68,7 @@ locals {
   # named <prefix>-extract-<cluster>: NETWORK connections, which hold no password.
   extract_connections = "arn:aws:glue:*:${local.account_id}:connection/${local.name_prefix}-extract-*"
   extract_jobs        = "arn:aws:glue:*:${local.account_id}:job/${local.name_prefix}-extract-*"
+  load_jobs           = "arn:aws:glue:*:${local.account_id}:job/${local.name_prefix}-load-*"
 
   # The database users this environment's extracts log in as: every `user` under this environment
   # in source_servers.yaml, read when an admin applies this root. The boundary lets a role log in
@@ -123,8 +124,10 @@ locals {
   other_load_db_users = local.destination_servers_ok ? sort(distinct(flatten([
     for environment, users in local.load_db_users_by_environment : users if environment != var.environment
   ]))) : []
-  has_loads       = length(local.load_db_users) > 0
-  shared_db_users = sort(setintersection(local.extract_db_users, local.load_db_users))
+  has_loads = length(local.load_db_users) > 0
+  # Whether a role of this environment reaches a database, or did when it was last deployed.
+  reaches_databases = local.has_extracts || local.has_loads || length(local.kept_db_users) > 0
+  shared_db_users   = sort(setintersection(local.extract_db_users, local.load_db_users))
   borrowed_db_users = sort(setintersection(
     concat(local.extract_db_users, local.load_db_users), local.other_load_db_users
   ))
@@ -641,73 +644,6 @@ data "aws_iam_policy_document" "deploy_permissions" {
     resources = [local.project_catalog, local.extract_connections]
   }
 
-  # The Glue extracts' security groups (modules/extract), one per database cluster. A group's ARN
-  # holds no name, so they are told apart by their tags: the deploy role creates a group only with
-  # this data product's and this environment's tags, set in the create call itself, and changes
-  # or deletes a group only while it carries both. No other group can be reached, such as the
-  # database's own, which holds the database's inbound rules.
-  statement {
-    sid       = "CreateExtractSecurityGroupsInVpc"
-    effect    = "Allow"
-    actions   = ["ec2:CreateSecurityGroup"]
-    resources = ["arn:aws:ec2:*:${local.account_id}:vpc/*"]
-  }
-
-  statement {
-    sid       = "CreateExtractSecurityGroups"
-    effect    = "Allow"
-    actions   = ["ec2:CreateSecurityGroup"]
-    resources = ["arn:aws:ec2:*:${local.account_id}:security-group/*"]
-    condition {
-      test     = "StringEquals"
-      variable = "aws:RequestTag/DataProduct"
-      values   = [var.data_product]
-    }
-    condition {
-      test     = "StringEquals"
-      variable = "aws:RequestTag/Environment"
-      values   = [var.environment]
-    }
-  }
-
-  # Tags only in the create call: a tag added to an existing group could make any group look like
-  # one of this environment's.
-  statement {
-    sid       = "TagExtractSecurityGroupsOnCreate"
-    effect    = "Allow"
-    actions   = ["ec2:CreateTags"]
-    resources = ["arn:aws:ec2:*:${local.account_id}:security-group/*"]
-    condition {
-      test     = "StringEquals"
-      variable = "ec2:CreateAction"
-      values   = ["CreateSecurityGroup"]
-    }
-  }
-
-  statement {
-    sid    = "ManageExtractSecurityGroups"
-    effect = "Allow"
-    actions = [
-      "ec2:AuthorizeSecurityGroupIngress",
-      "ec2:AuthorizeSecurityGroupEgress",
-      "ec2:RevokeSecurityGroupIngress",
-      "ec2:RevokeSecurityGroupEgress",
-      "ec2:DeleteSecurityGroup",
-      "ec2:CreateTags",
-      "ec2:DeleteTags",
-    ]
-    resources = ["arn:aws:ec2:*:${local.account_id}:security-group/*"]
-    condition {
-      test     = "StringEquals"
-      variable = "aws:ResourceTag/DataProduct"
-      values   = [var.data_product]
-    }
-    condition {
-      test     = "StringEquals"
-      variable = "aws:ResourceTag/Environment"
-      values   = [var.environment]
-    }
-  }
   statement {
     sid    = "ManageAlertTopic"
     effect = "Allow"
@@ -952,7 +888,7 @@ data "aws_iam_policy_document" "scripts_permissions" {
   # The dev run (scripts/dev_run.py, CI's dev-run job): it replaces each job's seed with
   # aws s3 sync --delete, stops runs an earlier, cancelled dev run left going, then starts
   # every job and waits for its run. dev only: in prod, the scripts role starts only the
-  # extracts' runs (below).
+  # extracts' and the loads' runs (below).
   dynamic "statement" {
     for_each = local.is_prod ? [] : [1]
     content {
@@ -982,6 +918,19 @@ data "aws_iam_policy_document" "scripts_permissions" {
       effect    = "Allow"
       actions   = ["glue:StartJobRun", "glue:GetJobRun", "glue:GetJobRuns"]
       resources = [local.extract_jobs]
+    }
+  }
+
+  # A deployment that deletes or moves a load first drops its table through the load's own Glue
+  # job, and starts a moved load once afterwards (scripts/deploy_loads.py). dev's run above
+  # covers dev's.
+  dynamic "statement" {
+    for_each = local.is_prod ? [1] : []
+    content {
+      sid       = "RunProdLoads"
+      effect    = "Allow"
+      actions   = ["glue:StartJobRun", "glue:GetJobRun"]
+      resources = [local.load_jobs]
     }
   }
 }
@@ -1470,12 +1419,25 @@ data "aws_iam_policy_document" "boundary" {
     }
   }
 
+  # The logins that are still deployed though neither file names them any more: an extract or a
+  # load that moves keeps running, and its old table is dropped, before the deployment moves it
+  # (database_access.tf).
+  dynamic "statement" {
+    for_each = length(local.kept_db_users) > 0 ? [1] : []
+    content {
+      sid       = "DeployedDatabaseLogin"
+      effect    = "Allow"
+      actions   = ["rds-db:connect"]
+      resources = [for user in local.kept_db_users : "arn:aws:rds-db:*:${local.account_id}:dbuser:*/${user}"]
+    }
+  }
+
   # Glue places an extract's or a load's workers in the database's network with the job's role:
   # it creates and deletes their network interfaces in the connection's subnet, checks the
   # subnet's route to S3, and tags what it creates. These are the network actions of
   # AWSGlueServiceRole, which the extract and load roles carry.
   dynamic "statement" {
-    for_each = local.has_extracts || local.has_loads ? [1] : []
+    for_each = local.reaches_databases ? [1] : []
     content {
       sid    = "ExtractNetworkInterfaces"
       effect = "Allow"
@@ -1494,7 +1456,7 @@ data "aws_iam_policy_document" "boundary" {
   }
 
   dynamic "statement" {
-    for_each = local.has_extracts || local.has_loads ? [1] : []
+    for_each = local.reaches_databases ? [1] : []
     content {
       sid     = "ExtractNetworkInterfaceTags"
       effect  = "Allow"
@@ -1522,7 +1484,7 @@ data "aws_iam_policy_document" "boundary" {
   # Glue reads a job's connection with the job's role when a run starts: the extracts' only,
   # which the loads into a cluster the extracts read use too.
   dynamic "statement" {
-    for_each = local.has_extracts || local.has_loads ? [1] : []
+    for_each = local.reaches_databases ? [1] : []
     content {
       sid       = "ExtractConnections"
       effect    = "Allow"

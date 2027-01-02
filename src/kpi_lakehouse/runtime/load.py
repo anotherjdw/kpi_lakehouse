@@ -9,13 +9,14 @@ schema `--DB_SCHEMA`, with exactly the contract's columns:
                that can't be signed fails here; each later step that connects signs its own
     prepare    read the schema's keep list and check it holds the load's own table; then, in
                one transaction under the schema's lock: create the schema if it is missing,
-               check the load's login owns it, and take `SELECT` and `USAGE` away from every
-               role no longer listed; then check that no unlisted role is left with a right
+               check the load's login owns it and no other project's loads write it, mark it
+               as this project's, and take `SELECT` and `USAGE` away from every role no
+               longer listed; then check that no unlisted role is left with a right
                another role passed on, and that every reader role exists, and drop the load's
                own staging and new tables an earlier run left
     compare    work out the code of the contract's column list and read the table's comment;
-               the run rebuilds when the table is missing, its comment differs, or there is no
-               watermark file
+               the run rebuilds when the table is missing, its comment differs, there is no
+               watermark file or it was saved for another place, or `--REBUILD true` was given
     read       list the dataset's date folders with the time each file was written: a rebuild
                reads them all, a normal run those holding a file written after the watermark.
                Each folder is read in the column layout it was written in and turned into the
@@ -31,7 +32,13 @@ schema `--DB_SCHEMA`, with exactly the contract's columns:
     clean_up   drop the staging table; read the keep list again, the one the latest apply
                wrote, and drop each table of the schema that carries a load's comment and
                isn't in it, with `CASCADE`
-    watermark  save the time the run started, less 2 minutes
+    watermark  save the time the run started, less 2 minutes, and the place written to
+
+A deployment that deletes a load, or moves it to another place, first drops its table (`drop`,
+through `runtime/drop_table.py`), since nothing could reach the table afterwards: CI runs that
+script as a run of the load's own Glue job (`scripts/deploy_loads.py`). The drop leaves its time
+and place in the watermark file, so a run its ETL job starts before Terraform has changed the
+load ends without building the table again (`dropped_lately`).
 
 Readers never see missing days. A run that fails in or before its write step leaves the table
 as it was; a run that fails after it has already written the table, and dropped what a
@@ -57,7 +64,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import reduce
 from typing import Any, TypeVar
 
@@ -79,10 +86,13 @@ from pyspark.sql.types import (
 from kpi_lakehouse.runtime.extract import (
     connection_options,
     cut_off,
+    format_time,
     hadoop_file,
-    read_watermark,
+    parse_time,
+    read_state,
     save_watermark,
     utc_now,
+    write_state,
 )
 from kpi_lakehouse.runtime.job_settings import job_run, phase
 from kpi_lakehouse.utils.dataframes import create_pyspark_dataframe, primary_key
@@ -104,6 +114,8 @@ LOCK_PAUSE_SECONDS = 60
 LOCK_NOT_AVAILABLE = "55P03"
 DEADLOCK_DETECTED = "40P01"
 UNDEFINED_TABLE = "42P01"
+# Postgres's SQLSTATE for a database that doesn't exist.
+NO_DATABASE = "3D000"
 RETRIED_STATES = (LOCK_NOT_AVAILABLE, DEADLOCK_DETECTED)
 
 # The grantee that stands for every role, which has no row of its own in `pg_roles`.
@@ -119,6 +131,12 @@ GRANTS_LOCK = "load grants on schema "
 # table, whatever its comment.
 COMMENT_PREFIX = "columns "
 LOAD_COMMENT = re.compile(r"^columns [0-9a-f]{12}$")
+
+# The line of a schema's comment that names the project and environment whose loads write it.
+# Each project's keep lists hold its own tables only, so two projects in one schema would drop
+# each other's.
+STAMP_PREFIX = "loads of "
+STAMP = re.compile(rf"^{STAMP_PREFIX}(.+)$", re.MULTILINE)
 
 STAGING_SUFFIX = "__staging"
 NEW_SUFFIX = "__new"
@@ -141,6 +159,11 @@ WHOLE_NUMBER_DIGITS: tuple[tuple[type[DataType], int], ...] = (
     (IntegerType, 10),
     (LongType, 19),
 )
+
+# How long after a drop a run of the same place builds nothing, when no apply has written the
+# keep list since: longer than the apply that follows a drop takes, and short enough that a
+# deployment abandoned after the drop gets its table back with a later run.
+DROP_HOLDS = timedelta(hours=1)
 
 # How many dates an error about old folders names before it gives only their count.
 DATES_NAMED = 5
@@ -174,7 +197,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     misspelt there, fails the run before it starts, naming it; Glue's run ignores a name it
     doesn't declare. `--JOB_NAME` and `--JOB_RUN_ID`, which Glue sets, and `--environment`,
     which Terraform sets, go into the run record. `--READERS` is a list of names separated by
-    commas, or `none`; `--KEEP_TABLES_PATH` is the schema's keep list, a file Terraform writes.
+    commas, or `none`; `--KEEP_TABLES_PATH` is the schema's keep list, a file Terraform writes;
+    `--PROJECT`, with `--environment`, is the mark the schema carries (`check_stamp`).
+
+    `--REBUILD true` is given only to a run started for it, by hand: it fills the table again
+    from every date folder.
 
     Args:
         argv: The arguments to read; the process's own when None.
@@ -192,7 +219,9 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--DB_SCHEMA", type=str, required=True)
     parser.add_argument("--READERS", type=str, required=True)
     parser.add_argument("--KEEP_TABLES_PATH", type=str, required=True)
+    parser.add_argument("--PROJECT", type=str, required=True)
     parser.add_argument("--environment", type=str, required=True)
+    parser.add_argument("--REBUILD", choices=("true", "false"), default="false")
     parser.add_argument("--JOB_NAME", type=str)
     parser.add_argument("--JOB_RUN_ID", type=str)
     return parser.parse_known_args(argv)[0]
@@ -574,6 +603,19 @@ def schema_tables_sql(schema: str) -> str:
         WHERE namespace.nspname = {literal(schema)} AND class.relkind IN ('r', 'p')
         ORDER BY 1
     """
+
+
+def schema_comment_sql(schema: str) -> str:
+    """Build the query that reads a schema's comment, which holds its stamp (`check_stamp`).
+
+    Args:
+        schema: The schema.
+
+    Returns:
+        The SELECT statement, giving one row: the comment, null without one or without the
+        schema.
+    """
+    return f"SELECT obj_description(to_regnamespace({literal(ident(schema))}), 'pg_namespace')"
 
 
 def grants_lock_sql(schema: str) -> str:
@@ -1127,10 +1169,54 @@ def check_schema_owner(schema: str, owner: str | None, login: str | None) -> Non
     if owner != login:
         raise ValueError(
             f"The schema {schema} is owned by {owner}, not by this load's login {login}, so the "
-            "load can't make its rights match the readers list. The load creates its schema "
-            f"itself; the database's owner gives it to the login (ALTER SCHEMA {ident(schema)} "
-            f"OWNER TO {ident(login or '')}), or drops it if it holds nothing."
+            "load can't make its rights match the readers list. A load creates its schema "
+            "itself: give this environment another schema name in destination_servers.yaml, or, "
+            f"if {owner} is the login its loads had before, the login and the schema together."
         )
+
+
+def stamp(project: str, environment: str) -> str:
+    """Write the line that marks a schema as one project's loads' in one environment.
+
+    Args:
+        project: The project's name, `--PROJECT`.
+        environment: The environment, `--environment`.
+
+    Returns:
+        The line, e.g. "loads of kpi_lakehouse prod".
+    """
+    return f"{STAMP_PREFIX}{project} {environment}"
+
+
+def check_stamp(schema: str, comment: str | None, own: str) -> str | None:
+    """Refuse a schema another project's loads write, or say what comment marks it as this one's.
+
+    A load drops every table of its schema that carries a load's comment and isn't in its own
+    project's keep list, so in a schema two projects share, each would drop the other's tables
+    with their views. One login may own both projects' schemas, so the owner doesn't tell.
+
+    Args:
+        schema: The schema.
+        comment: Its comment, from `schema_comment_sql`.
+        own: This load's `stamp`.
+
+    Returns:
+        The comment to set, any text it already held kept above the stamp; None when the
+        schema carries the stamp already.
+
+    Raises:
+        ValueError: If the schema carries another project's or environment's stamp, naming it.
+    """
+    found = STAMP.search(comment or "")
+    if found is None:
+        return f"{comment}\n{own}" if comment else own
+    if found[0] != own:
+        raise ValueError(
+            f"The schema {schema} belongs to the {found[0]}, and this load is one of the {own}. "
+            "Each would drop the other's tables: give this environment a schema name of its own "
+            "in destination_servers.yaml."
+        )
+    return None
 
 
 def check_passed_on(
@@ -1165,13 +1251,14 @@ def check_passed_on(
         )
 
 
-def prepare(connection: Any, schema: str, load: Load, readers: list[str]) -> None:
+def prepare(connection: Any, schema: str, load: Load, readers: list[str], own_stamp: str) -> None:
     """Create the schema if it is missing, check it, take away unlisted readers' rights.
 
     First, in one transaction under the schema's lock, so two loads into a new schema never
     create it at the same moment, which Postgres refuses: create the schema if it is missing,
-    check the load's login owns it, and take `SELECT` on the table and `USAGE` on the schema
-    away from every role no longer listed. That commits before anything else is checked, so a
+    check the load's login owns it and no other project's loads write it, mark it as this
+    project's, and take `SELECT` on the table and `USAGE` on the schema away from every role no
+    longer listed. That commits before anything else is checked, so a
     run that fails later, on a reader role that doesn't exist yet included, still takes them
     away. Then check that no unlisted role is left with a right another role passed on, and
     that every reader role exists, and drop the load's own staging and new tables an earlier
@@ -1182,9 +1269,11 @@ def prepare(connection: Any, schema: str, load: Load, readers: list[str]) -> Non
         schema: The schema, `--DB_SCHEMA`.
         load: The load's table.
         readers: The reader roles, from `--READERS`.
+        own_stamp: The line that marks the schema as this project's, from `stamp`.
 
     Raises:
-        ValueError: If another role owns the schema, when nothing has changed; or if a right
+        ValueError: If another role owns the schema, or another project's loads write it, when
+            nothing has changed; or if a right
             was passed on from or to an unlisted role, or a reader role doesn't exist in the
             database, naming each, when only the schema and the rights taken away have changed
             and nothing has been loaded.
@@ -1194,6 +1283,10 @@ def prepare(connection: Any, schema: str, load: Load, readers: list[str]) -> Non
         execute(connection, f"CREATE SCHEMA IF NOT EXISTS {ident(schema)}")
         owner, login = query(connection, schema_owner_sql(schema))[0]
         check_schema_owner(schema, owner, login)
+        schema_comment = query(connection, schema_comment_sql(schema))[0][0]
+        stamped = check_stamp(schema, schema_comment, own_stamp)
+        if stamped is not None:
+            execute(connection, f"COMMENT ON SCHEMA {ident(schema)} IS {literal(stamped)}")
         revoke_unlisted(connection, schema, load.table, readers)
     check_passed_on(query(connection, passed_on_sql(schema, load.table)), readers, schema)
     if readers:
@@ -1452,6 +1545,170 @@ def clean_up(
             dropped_views.extend(views)
 
 
+def written_to(args: argparse.Namespace) -> dict[str, str]:
+    """Name the place a load writes its table to, which its watermark file keeps.
+
+    The watermark file is named after the dataset alone, so without the place, a table left in
+    an earlier schema would count as up to date once its contract named that schema again.
+
+    Args:
+        args: The load's parsed arguments.
+
+    Returns:
+        The cluster's endpoint, the database and the schema.
+    """
+    return {"host": args.DB_HOST, "database": args.DB_NAME, "schema": args.DB_SCHEMA}
+
+
+def table_watermark(state: dict[str, str] | None, place: dict[str, str]) -> datetime | None:
+    """Read the watermark of the table in one place from the watermark file's fields.
+
+    Args:
+        state: The file's fields, from `read_state`.
+        place: The place this run writes to, from `written_to`.
+
+    Returns:
+        The watermark, or None without a file, after a drop, or when it was saved for another
+        place, so the run rebuilds. A file saved before the place was kept counts as this
+        place's.
+    """
+    if state is None or any(state.get(name, value) != value for name, value in place.items()):
+        return None
+    return parse_time(state["watermark"]) if "watermark" in state else None
+
+
+def dropped_lately(spark: SparkSession, args: argparse.Namespace, now: datetime) -> bool:
+    """Tell whether a deployment has just dropped this run's table and hasn't changed the load yet.
+
+    Until Terraform deletes or moves the load, its ETL job can still start it, and it would
+    build the table again in the old place, where nothing would ever drop it. An apply that
+    adds the table to the schema or takes it out writes the keep list, so a keep list written
+    after the drop means the deployment got there: the run is the load's as it is now.
+
+    Args:
+        spark: The active SparkSession.
+        args: The load's parsed arguments.
+        now: When this run started.
+
+    Returns:
+        True when the table was dropped here less than `DROP_HOLDS` ago and the keep list is
+        older than the drop.
+    """
+    state = read_state(spark, args.STATE_PATH)
+    if state is None or "dropped" not in state:
+        return False
+    if any(state.get(name) != value for name, value in written_to(args).items()):
+        return False
+    dropped = parse_time(state["dropped"])
+    if now - dropped >= DROP_HOLDS:
+        return False
+    file_system, path = hadoop_file(spark, args.KEEP_TABLES_PATH)
+    written = file_system.getFileStatus(path).getModificationTime() / 1000
+    return datetime.fromtimestamp(written, UTC) <= dropped
+
+
+def parse_drop_arguments(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse the arguments of a run that drops a load's table.
+
+    The run is one of the load's own Glue job, so Terraform's arguments name the database; CI
+    adds the table, the contract and the project, so a job deployed before any of them was an
+    argument is dropped all the same.
+
+    Args:
+        argv: The arguments to read; the process's own when None.
+
+    Returns:
+        The parsed arguments; `--JOB_NAME` and `--JOB_RUN_ID` are None when not given.
+    """
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--STATE_PATH", type=str, required=True)
+    parser.add_argument("--DB_HOST", type=str, required=True)
+    parser.add_argument("--DB_PORT", type=int, required=True)
+    parser.add_argument("--DB_NAME", type=str, required=True)
+    parser.add_argument("--DB_USER", type=str, required=True)
+    parser.add_argument("--DB_SCHEMA", type=str, required=True)
+    parser.add_argument("--TABLE", type=str, required=True)
+    parser.add_argument("--CONTRACT", type=str, required=True)
+    parser.add_argument("--PROJECT", type=str, required=True)
+    parser.add_argument("--environment", type=str, required=True)
+    parser.add_argument("--JOB_NAME", type=str)
+    parser.add_argument("--JOB_RUN_ID", type=str)
+    return parser.parse_known_args(argv)[0]
+
+
+def drop_built_table(spark: SparkSession, args: argparse.Namespace) -> list[str] | None:
+    """Drop a load's table, with the staging and new tables a failed run may have left.
+
+    Only a table carrying a load's comment is dropped, as in the clean-up. A table already gone,
+    or a schema that never existed, is no error, so a deployment that stopped after the drop can
+    be run again. Nor is a database that doesn't exist, or a schema another project's loads
+    write: every run of this load failed there before it built anything, and a drop that failed
+    too would stop the very deployment that corrects the name.
+
+    Args:
+        spark: The active SparkSession.
+        args: The run's arguments, from `parse_drop_arguments`.
+
+    Returns:
+        The views dropped with the table, as `schema.view`; None when there was no such table.
+    """
+    schema, table = args.DB_SCHEMA, args.TABLE
+    own = stamp(args.PROJECT, args.environment)
+
+    def attempt() -> list[str] | None:
+        with database(spark, args) as connection, transaction(connection):
+            execute(connection, lock_timeout_sql())
+            schema_comment = query(connection, schema_comment_sql(schema))[0][0]
+            found = STAMP.search(schema_comment or "")
+            if found is not None and found[0] != own:
+                print(f"Nothing to drop: the schema {schema} belongs to the {found[0]}.")
+                return None
+            comments = {str(row[0]): row[1] for row in query(connection, schema_tables_sql(schema))}
+            views = None
+            if LOAD_COMMENT.match(comments.get(table) or ""):
+                views = drop_table(connection, schema, table)
+            for suffix in (STAGING_SUFFIX, NEW_SUFFIX):
+                if table + suffix in comments:
+                    execute(connection, f"DROP TABLE {qualified(schema, table + suffix)}")
+            return views
+
+    try:
+        return with_lock_retries(attempt)
+    except Exception as error:
+        if sql_state(error) != NO_DATABASE:
+            raise
+        print(f"Nothing to drop: the database {args.DB_NAME} doesn't exist.")
+        return None
+
+
+def drop_where_loaded(spark: SparkSession, args: argparse.Namespace) -> list[str] | None:
+    """Drop a load's table, or accept that it can't be dropped where no load ever finished.
+
+    A load whose login or schema was never right fails in every run, and so does its drop. The
+    deployment that takes such a load away, or puts it right, must not wait for a drop that can
+    never succeed. A load that has finished here saved its watermark, so then a failed drop is
+    an error, as is one that waited in vain for a table's readers: that table is there.
+
+    Args:
+        spark: The active SparkSession.
+        args: The run's arguments, from `parse_drop_arguments`.
+
+    Returns:
+        What `drop_built_table` returns; None when the drop failed and nothing was ever loaded.
+    """
+    finished = table_watermark(read_state(spark, args.STATE_PATH), written_to(args)) is not None
+    try:
+        return drop_built_table(spark, args)
+    except Exception as error:
+        if finished or is_lock_conflict(error):
+            raise
+        print(
+            f"The drop failed, but no load ever finished in {args.DB_NAME}.{args.DB_SCHEMA}, so "
+            f"there is no table to drop: {error}"
+        )
+        return None
+
+
 def dropped_line(job_name: str, tables: list[str], views: list[str]) -> str:
     """Write the line a run that dropped anything prints, for the dropped-objects alarm.
 
@@ -1470,7 +1727,9 @@ def run(load: Load) -> None:
     """Run one load: bring the table up to date with its dataset, then save the watermark.
 
     The run record's `metrics` gets the rows loaded, the dates loaded, whether the run rebuilt
-    the table, and the tables and views it dropped.
+    the table, and the tables and views it dropped. A run started between a deployment's drop
+    of its table and the change that follows ends at once, with `skipped_after_drop` there
+    (`dropped_lately`), unless it was given `--REBUILD true`.
 
     Args:
         load: The load's table, from its entry script.
@@ -1478,7 +1737,8 @@ def run(load: Load) -> None:
     Raises:
         ValueError: If `--READERS` names no role and isn't `none`, before the run record
             opens; or, inside it, if the keep list is missing, unreadable or leaves out the
-            load's own table, another role owns the schema, a right was passed on from or to
+            load's own table, another role owns the schema, another project's loads write it, a
+            right was passed on from or to
             an unlisted role, a reader role doesn't exist, the dataset folder is missing while
             the table exists, or folders can't be turned into the contract's columns.
     """
@@ -1486,6 +1746,7 @@ def run(load: Load) -> None:
     readers = names(args.READERS)
     started = utc_now()
     schema = args.DB_SCHEMA
+    own_stamp = stamp(args.PROJECT, args.environment)
     dropped_tables: list[str] = []
     dropped_views: list[str] = []
     with job_run(f"load-{load.contract}", args, {}) as record:
@@ -1496,17 +1757,24 @@ def run(load: Load) -> None:
                 # Signed only so that a login that can't be signed fails in this step: each later
                 # step that connects signs its own, since a token is valid for 15 minutes.
                 connection_options(args)
+            if args.REBUILD != "true" and dropped_lately(spark, args, started):
+                record.metrics["skipped_after_drop"] = True
+                return
             with phase(record, "prepare"):
                 keep = read_keep(spark, args.KEEP_TABLES_PATH)
                 check_keep(load, keep, args.KEEP_TABLES_PATH)
                 with database(spark, args) as connection:
-                    prepare(connection, schema, load, readers)
+                    prepare(connection, schema, load, readers, own_stamp)
             with phase(record, "compare"):
                 with database(spark, args) as connection:
                     comment = query(connection, comment_sql(schema, load.table))[0][0]
                     table_found = table_exists(connection, schema, load.table)
-                watermark = read_watermark(spark, args.STATE_PATH)
-                rebuild = comment != table_comment(load.schema) or watermark is None
+                watermark = table_watermark(read_state(spark, args.STATE_PATH), written_to(args))
+                rebuild = (
+                    args.REBUILD == "true"
+                    or comment != table_comment(load.schema)
+                    or watermark is None
+                )
             record.metrics["rebuilt"] = rebuild
             with phase(record, "read"):
                 found = dataset_exists(spark, args.INPUT_PATH)
@@ -1536,8 +1804,32 @@ def run(load: Load) -> None:
             with phase(record, "clean_up"):
                 clean_up(spark, args, load, dropped_tables, dropped_views)
             with phase(record, "watermark"):
-                save_watermark(spark, args.STATE_PATH, cut_off(started))
+                save_watermark(spark, args.STATE_PATH, cut_off(started), written_to(args))
         finally:
             if dropped_tables or dropped_views:
                 job_name = args.JOB_NAME or f"load-{load.contract}"
                 print(dropped_line(job_name, dropped_tables, dropped_views), flush=True)
+
+
+def drop() -> None:
+    """Run the drop of one load's table, before Terraform deletes the load or moves it.
+
+    Its run record is the load's, `load-<contract>`, with the table and the views dropped in
+    `metrics`, and it prints the `LOAD_DROPPED` line as any run that drops something does. It
+    then leaves its time and place in the watermark file, for `dropped_lately`.
+    """
+    args = parse_drop_arguments()
+    dropped_tables: list[str] = []
+    dropped_views: list[str] = []
+    job_name = f"load-{args.CONTRACT}"
+    with job_run(job_name, args, {}) as record:
+        record.metrics.update(tables_dropped=dropped_tables, views_dropped=dropped_views)
+        spark = spark_session()
+        with phase(record, "drop"):
+            views = drop_where_loaded(spark, args)
+            note = {"dropped": format_time(utc_now()), **written_to(args)}
+            write_state(spark, args.STATE_PATH, note)
+        if views is not None:
+            dropped_tables.append(f"{args.DB_SCHEMA}.{args.TABLE}")
+            dropped_views += views
+            print(dropped_line(args.JOB_NAME or job_name, dropped_tables, views), flush=True)

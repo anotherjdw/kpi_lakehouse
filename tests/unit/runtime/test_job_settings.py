@@ -307,15 +307,20 @@ def test_estimate_falls_back_to_the_record_when_glue_cant_be_read(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A failed read is printed, and the estimate counts the record's own duration instead."""
+    """A failed read is printed, and the estimate counts the record's own duration instead.
+
+    It leaves out the run's start-up then, so on Flex too it is no upper bound: an extract and a
+    load never reach Glue's API from the database's network."""
     glue.error = RuntimeError("AccessDenied")
-    monkeypatch.setattr(sys, "argv", ["customers.py", "--COST_PER_HOUR_USD", "0.88"])
+    argv = ["customers.py", "--COST_PER_HOUR_USD", "0.88", "--FLEX", "true"]
+    monkeypatch.setattr(sys, "argv", argv)
     with job_run("customers", ARGS, DATES):
         pass
 
     out = capsys.readouterr().out
     [emitted] = emitted_records(out)
     assert emitted["estimated_cost_usd"] == 0.0147
+    assert emitted["estimate_is_upper_bound"] is False
     assert "RUN_START_READ_FAILED RuntimeError: AccessDenied" in out
 
 

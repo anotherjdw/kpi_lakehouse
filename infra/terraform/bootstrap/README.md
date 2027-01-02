@@ -11,7 +11,7 @@ This Terraform root provisions, per environment (`dev` and `prod`), three IAM ro
 Actions assumes via OIDC (no long-lived AWS keys are ever stored in the repo): a read-only
 `plan` role, a `deploy` role scoped to the environment's GitHub Environment, and a `scripts`
 role that uploads to the scripts bucket, starts an extract's run for the manual extract
-workflow and, in `dev`, replaces the dev run's seed and starts and stops the jobs. It also creates the environment's permissions
+workflow, in `prod` starts a load's run when a deployment deletes or moves it and, in `dev`, replaces the dev run's seed and starts and stops the jobs. It also creates the environment's permissions
 boundary, which every role of the main stack carries, so it must be applied before the main
 stack. In `prod` only, it also creates the account's GitHub OIDC provider and the CloudTrail
 trail used in alerting and observability; `dev` reads the provider `prod` created. With
@@ -141,6 +141,17 @@ login the loads of an environment write with: apply the environment before its l
 plan stops, before any IAM changes, when one user is named in both files for an environment,
 since a load's login writes and no extract may log in as it, and when an environment's loads
 share a login with another environment's extracts or loads.
+
+A new `cluster` in either file needs it too. This root creates the security group the environment's
+Glue connection uses for that cluster, and the inbound rule that admits it on the cluster's own
+security group (`database_access.tf`), so nothing is added in the console. Whoever applies it must
+be allowed to change that group. Until then, the main stack's plan stops and names the cluster.
+
+What is deployed keeps its way in, whatever the files say: this root reads the clusters and logins of
+the running extracts and loads from the main stack's state, in the same state bucket. So you can apply it
+from a branch that moves a load, and the load runs on in the old place until the merge, when its old table
+is dropped there. The first apply after the deployment takes the old group, rule and login away; until then
+they stay, unused.
 
 ## Notes
 

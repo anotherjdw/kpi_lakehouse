@@ -29,6 +29,7 @@ network, which may not reach SNS or Glue's API, so its alarms count its run reco
 
 import argparse
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -444,15 +445,16 @@ def hadoop_file(spark: SparkSession, path: str) -> tuple[Any, Any]:
     return hadoop_path.getFileSystem(spark._jsc.hadoopConfiguration()), hadoop_path
 
 
-def read_watermark(spark: SparkSession, state_path: str) -> datetime | None:
-    """Read the time up to which the table's last incremental run read.
+def read_state(spark: SparkSession, state_path: str) -> dict[str, str] | None:
+    """Read what the last run saved in its watermark file.
 
     Args:
         spark: The active SparkSession.
         state_path: The watermark file, `--STATE_PATH`.
 
     Returns:
-        The watermark, or None when there is no file yet.
+        The file's fields, `watermark` and any others `save_watermark` was given, or None when
+        there is no file yet.
     """
     file_system, path = hadoop_file(spark, state_path)
     if not file_system.exists(path):
@@ -464,22 +466,53 @@ def read_watermark(spark: SparkSession, state_path: str) -> datetime | None:
         text: str = jvm.org.apache.commons.io.IOUtils.toString(stream, "UTF-8")
     finally:
         stream.close()
-    return parse_time(json.loads(text)["watermark"])
+    state: dict[str, str] = json.loads(text)
+    return state
 
 
-def save_watermark(spark: SparkSession, state_path: str, watermark: datetime) -> None:
+def read_watermark(spark: SparkSession, state_path: str) -> datetime | None:
+    """Read the time up to which the table's last incremental run read.
+
+    Args:
+        spark: The active SparkSession.
+        state_path: The watermark file, `--STATE_PATH`.
+
+    Returns:
+        The watermark, or None when there is no file yet.
+    """
+    state = read_state(spark, state_path)
+    return None if state is None else parse_time(state["watermark"])
+
+
+def save_watermark(
+    spark: SparkSession,
+    state_path: str,
+    watermark: datetime,
+    others: Mapping[str, str] | None = None,
+) -> None:
     """Save the time up to which this run read, replacing the file, so the next run starts there.
 
     Args:
         spark: The active SparkSession.
         state_path: The watermark file, `--STATE_PATH`.
         watermark: The run's cut-off.
+        others: Fields to keep beside it: a load's name the place it wrote to.
+    """
+    write_state(spark, state_path, {"watermark": format_time(watermark), **(others or {})})
+
+
+def write_state(spark: SparkSession, state_path: str, fields: Mapping[str, str]) -> None:
+    """Replace the watermark file with these fields, which `read_state` reads back.
+
+    Args:
+        spark: The active SparkSession.
+        state_path: The watermark file, `--STATE_PATH`.
+        fields: Everything the file then holds.
     """
     file_system, path = hadoop_file(spark, state_path)
-    text = json.dumps({"watermark": format_time(watermark)}) + "\n"
     stream = file_system.create(path, True)
     try:
-        stream.write(text.encode("utf-8"))
+        stream.write((json.dumps(dict(fields)) + "\n").encode("utf-8"))
     finally:
         stream.close()
 

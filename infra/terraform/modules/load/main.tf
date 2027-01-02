@@ -6,7 +6,7 @@
 # A load starts when its ETL job's run succeeds, through a conditional trigger inside the ETL
 # job's Glue workflow. It runs in the database's network on the Glue connection and security
 # group the extracts of that cluster already have (modules/extract), so nothing new is
-# created there and the database's owner adds no inbound rule. An environment has loads only
+# created there. An environment has loads only
 # for the servers with an entry for it in var.servers. Each schema's keep list, the tables
 # its loads keep, is written to the scripts bucket, where every load into the schema reads it.
 
@@ -61,7 +61,8 @@ data "aws_caller_identity" "current" {}
 # or switch one table. The arguments are the ones runtime/load.py's parse_arguments reads,
 # every one required, beside what an extract gets: no Data Catalog and no alert topic, which
 # a load may not reach from the database's network. --READERS names the reader roles, or
-# none. --COST_PER_HOUR_USD and --FLEX give the run record its cost estimate, an upper bound
+# none. --PROJECT, with --environment, is the mark each load puts on its schema, so another
+# project's loads never write there. --COST_PER_HOUR_USD and --FLEX give the run record its cost estimate, an upper bound
 # on Flex.
 resource "aws_glue_job" "load" {
   for_each = local.loads
@@ -93,6 +94,7 @@ resource "aws_glue_job" "load" {
     "--enable-continuous-cloudwatch-log" = "true"
     "--extra-py-files"                   = "s3://${var.scripts_bucket_name}/${var.package_object_key}"
     "--TempDir"                          = "s3://${var.scripts_bucket_name}/temp/"
+    "--PROJECT"                          = var.project
     "--environment"                      = var.environment
     "--custom-logGroup-prefix"           = var.log_group_prefix
     "--INPUT_PATH"                       = "s3://${var.bucket_names[each.value.layer]}/${each.value.dataset}/"
@@ -126,15 +128,16 @@ resource "aws_glue_job" "load" {
   }
 }
 
-# Starts the load when its ETL job's run succeeds, inside the ETL job's workflow when there is
-# one (var.workflow_name), as every trigger of that workflow: Glue fires a conditional trigger
-# only after a run a trigger started.
+# Starts the load when its ETL job's run succeeds, inside the ETL job's workflow, as every trigger
+# of that workflow: Glue fires a conditional trigger only after a run a trigger started, so a run
+# started by hand starts no load; the next one loads its dates too. Nothing starts a job in no
+# workflow but a person, so its load gets no trigger, which could never fire.
 resource "aws_glue_trigger" "load" {
-  for_each = local.loads
+  for_each = { for name, load in local.loads : name => load if contains(keys(var.job_workflows), load.job) }
 
   name          = "${var.name_prefix}-load-${each.key}"
   type          = "CONDITIONAL"
-  workflow_name = var.workflow_name
+  workflow_name = var.job_workflows[each.value.job]
 
   predicate {
     conditions {

@@ -305,6 +305,21 @@ def test_save_watermark_writes_one_json_object_and_replaces_it(
     assert extract.read_watermark(spark, str(state)) == later
 
 
+def test_save_watermark_keeps_other_fields_beside_the_time(
+    spark: SparkSession, test_dir: Path
+) -> None:
+    """A load keeps the place it wrote to; an extract's file holds the time alone."""
+    state = str(test_dir / "state.json")
+    time = datetime(2026, 12, 15, 0, 28, tzinfo=UTC)
+    extract.save_watermark(spark, state, time, {"schema": "serving_dev"})
+
+    assert extract.read_state(spark, state) == {
+        "watermark": "2026-12-15T00:28:00.000000Z",
+        "schema": "serving_dev",
+    }
+    assert extract.read_watermark(spark, state) == time
+
+
 def test_list_data_files_lists_only_the_files_spark_reads(
     spark: SparkSession, test_dir: Path
 ) -> None:

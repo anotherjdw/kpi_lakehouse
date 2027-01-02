@@ -4,9 +4,9 @@
 #
 # Every extract of a server starts on the server's schedule, through one scheduled trigger per
 # server. An extract runs in the database's network: Terraform looks the cluster up by its
-# identifier, and per cluster creates a security group and a Glue NETWORK connection in one of
-# the cluster's subnets. The database's owner admits that security group on the database's port,
-# and brings the S3 gateway endpoint the extract writes its files through; a plan fails here when
+# identifier, and per cluster creates a Glue NETWORK connection in one of the cluster's subnets,
+# with the security group the bootstrap creates and the database admits. The database's owner
+# brings the S3 gateway endpoint the extract writes its files through; a plan fails here when
 # the cluster's VPC has none. An environment has extracts only for the servers with an entry for
 # it in var.servers.
 
@@ -34,8 +34,8 @@ locals {
     for name, extract in var.extracts : name => extract if contains(keys(local.servers), extract.server)
   }
 
-  # The clusters this environment reads. Server entries naming one cluster share its security
-  # group and its Glue connection.
+  # The clusters this environment reads. Server entries naming one cluster share its Glue
+  # connection.
   clusters = toset([for server in values(local.servers) : server.cluster])
 }
 
@@ -96,36 +96,31 @@ data "aws_route_tables" "s3" {
 }
 
 # ---------------------------------------------------------------------------------------
-# Per cluster: the extracts' security group and Glue connection
+# Per cluster: the security group, looked up, and the Glue connection
 # ---------------------------------------------------------------------------------------
 
-# Glue's workers talk to each other inside the group, which Glue requires, and reach the database
-# and S3 through the outbound rule. The database's owner admits this group on the database's
-# port, on the cluster's own security group.
-resource "aws_security_group" "extract" {
+# The security group the bootstrap creates per cluster and the database admits
+# (infra/terraform/bootstrap/database_access.tf), found by its name. CI's plan of prod and the dev
+# run's plan both stop here, before any run, while an environment's bootstrap hasn't seen a cluster.
+data "aws_security_groups" "database_access" {
   for_each = local.clusters
 
-  name        = "${var.name_prefix}-extract-${each.key}"
-  description = "Glue extracts of ${var.name_prefix} reading the cluster ${each.key}"
-  vpc_id      = data.aws_db_subnet_group.source[each.key].vpc_id
-
-  ingress {
-    description = "Glue workers of the same run"
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    self        = true
+  filter {
+    name   = "group-name"
+    values = ["${var.name_prefix}-extract-${each.key}"]
   }
 
-  egress {
-    description = "The database, and S3 through the gateway endpoint"
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
+  filter {
+    name   = "vpc-id"
+    values = [data.aws_db_subnet_group.source[each.key].vpc_id]
   }
 
-  tags = merge(local.common_tags, { Name = "${var.name_prefix}-extract-${each.key}" })
+  lifecycle {
+    postcondition {
+      condition     = length(self.ids) == 1
+      error_message = "${var.environment} has no way into the cluster ${each.key} yet. Apply ${var.environment}'s bootstrap as an admin, from a checkout that holds this change (infra/terraform/bootstrap/README.md, Re-applying), then run this again."
+    }
+  }
 }
 
 # A NETWORK connection holds no address and no password: it only places a job's workers in the
@@ -139,7 +134,7 @@ resource "aws_glue_connection" "extract" {
   physical_connection_requirements {
     availability_zone      = data.aws_subnet.connection[each.key].availability_zone
     subnet_id              = data.aws_subnet.connection[each.key].id
-    security_group_id_list = [aws_security_group.extract[each.key].id]
+    security_group_id_list = [data.aws_security_groups.database_access[each.key].ids[0]]
   }
 
   tags = local.common_tags
@@ -153,9 +148,8 @@ resource "aws_glue_connection" "extract" {
 # arguments are the ones runtime/extract.py's parse_arguments reads, beside what every ETL job
 # gets from the glue module but the Data Catalog, which an extract doesn't read, and the alert
 # topic, which it may not reach from the database's network. --COST_PER_HOUR_USD and --FLEX give
-# the run record its cost estimate, as for an ETL job on Flex: 2 workers x 1 DPU x 0.29 USD per
-# Flex DPU-hour in eu-central-1, an upper bound, since Glue bills Flex for the time its workers
-# ran.
+# the run record its cost estimate, as for an ETL job on Flex: var.cost_per_hour_usd, 2 workers x
+# 1 DPU x 0.29 USD per Flex DPU-hour in eu-central-1.
 resource "aws_glue_job" "extract" {
   for_each = local.extracts
 
@@ -194,7 +188,7 @@ resource "aws_glue_job" "extract" {
     "--DB_PORT"                          = tostring(data.aws_rds_cluster.source[local.servers[each.value.server].cluster].port)
     "--DB_NAME"                          = local.servers[each.value.server].database
     "--DB_USER"                          = local.servers[each.value.server].user
-    "--COST_PER_HOUR_USD"                = "0.58"
+    "--COST_PER_HOUR_USD"                = var.cost_per_hour_usd
     "--FLEX"                             = "true"
   }
 

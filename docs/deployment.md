@@ -17,8 +17,8 @@ ruff, ruff format, mypy and the YAML check, as CI's `quality` job does. The hook
 `mypy` and `python` on your `PATH`, so commit from a shell where `.venv` is active. In a folder that isn't a git
 repository yet, it says so instead: run `git init`, then `.venv/bin/pre-commit install`. When a
 hook rewrites a file (ruff format wraps a long line, for example), the commit stops; `git add`
-the file and commit again. If it is a file the YAML check covers, run `make record-yaml` before
-that `git add`. The YAML check runs on every `git commit`, so "Executable `python` not found" means
+the file and commit again. If it is a file the YAML check covers, run
+`engineering-automation modify run .` before that `git add`. The YAML check runs on every `git commit`, so "Executable `python` not found" means
 `.venv` isn't active.
 
 ### The YAML check
@@ -31,32 +31,37 @@ parts of `main.tf` between the `AMEND` markers. The check only reads files; it n
 
 After a change to any of them:
 
-1. Bring the YAML, the functions, the test data and Terraform in line with each other.
+1. Run `engineering-automation modify run .` on your branch. It brings the functions, the test data and
+   Terraform in line with the YAML, and records every file for the check once nothing failed.
 2. If the test data changed, review it and set the job's `review:` value (`make review JOB=<job>`).
-3. Run `make record-yaml`. It lists every file it records. Read the list: it can't tell whether
-   a function or a Terraform value matches the YAML, so each file on it is your word that it does.
-4. `git add` your files and `revisions/yaml-check.json`, then commit.
+3. `git add` your files and `revisions/yaml-check.json`, then commit.
+
+When you undo a change to the YAML, run `modify run` again: Terraform may hold the change already.
 
 It also refuses a contract it can't read, an unfilled skeleton included, a contract that differs
 from its StructType, and five changes to the columns of a loaded output (see the README's
-"Changing the columns of a loaded output"). `make record-yaml` refuses those too.
+"Changing the columns of a loaded output"). `modify run` refuses four of those five before it changes
+anything; no command accepts a contract with the fifth, an optional column in a loaded output's key.
 
-- **After merging `main` into a branch, or rebasing onto it,** record again when both changed the
-  same file or the same part of `main.tf`. If Git reports a conflict in
-  `revisions/yaml-check.json`, keep `main`'s side of it, since that holds the columns a loaded
-  output has in `prod`. Remove Git's conflict lines, then run `make record-yaml`. In a merge,
-  `git checkout --theirs revisions/yaml-check.json` keeps `main`'s side; in a rebase it is
-  `--ours`. Git runs no hook in a rebase, so record before `git rebase --continue`.
-  After committing a merge you recorded in, run `python -m scripts.yaml_check` again, and if it refuses, record and
-  commit once more: until the merge is committed, the recording can't yet see all of `main`'s changes.
+- **After merging `main` into a branch,** run `engineering-automation modify run .` once the merge is committed,
+  then commit what it changes. When both branches recorded something, Git always reports a conflict in
+  `revisions/yaml-check.json`, since the record holds a checksum over itself: each side was in line on its
+  own, but nothing has compared the two together. Take `main`'s whole file
+  (`git checkout origin/main -- revisions/yaml-check.json`), which holds the columns a loaded output has in
+  `prod`; the check refuses one put together from both sides. GitHub's "Update branch" button can't resolve
+  that conflict, so merge on your machine. While a merge is being committed, the check doesn't compare the
+  files with the record, because `modify run` can compare the branch with `main` only afterwards. It still refuses a file it can't read and a
+  forbidden column change, and `quality` refuses the pull request until the record is right.
+- **While rebasing onto `main`,** take `main`'s whole file with the same command. Git
+  runs no hook in a rebase, so run `engineering-automation modify run .` once the rebase is done, and commit what it changes.
 - **After `git revert`, or a merge Git completes without conflicts,** Git has run no hook either. Run
   `python -m scripts.yaml_check` yourself, or the pull request's `quality` check is the first to tell you.
-  If you reverted a pull request that added a column to a loaded output, run `git fetch`, then `make record-yaml`,
-  and commit the record: dates loaded in between still hold that column, so it has to stay recorded, as removed.
-  Without the fetch, the recording compares with an older `main` and finds nothing to change.
-- **To commit only part of your work,** stash the rest before you record (`git add` the part, then
-  `git stash -k -u`). `make record-yaml` records the files as they are on disk, unstaged edits and
-  new files included, while the check looks at what is being committed.
+  If you reverted a pull request that added a column to a loaded output, run
+  `engineering-automation modify run .` and commit the record: dates loaded in between still hold that
+  column, so it has to stay recorded, as removed.
+- **To commit only part of your work,** stash the rest first (`git add` the part, then
+  `git stash -k -u`), then run `engineering-automation modify run .`. It records the files as they are on
+  disk, unstaged edits and new files included, while the check looks at what is being committed.
 - **In a Git worktree,** run `make install` there first. Otherwise the check reads the load's rule
   from the checkout `.venv` was made in.
 - **To save unfinished work,** `SKIP=yaml-check git commit` leaves this one check out. The pull
@@ -93,7 +98,7 @@ each load's run arguments without calling AWS.
 The loads stand in three places: the YAML files, `main.tf` between its `AMEND:LOADS` markers, and the entry scripts in
 `loads/`. When a load, its server or any of a server's settings differs between them, a test in `quality` fails and shows
 the difference; `dev-run` compares the loads with what Terraform applied once more, and starts nothing when they differ.
-Bring them in line, run `make record-yaml`, commit and push.
+Run `engineering-automation modify run .` on the branch, then commit and push.
 
 **One-time setup (admin), before the first push:** the jobs that assume an AWS role fail until this setup is complete.
 
@@ -108,3 +113,29 @@ It is the only complete version of these instructions; it covers:
   `prod` Environments, the role ARNs, the region and `main`'s rules;
 - adding the repository secrets `ALERT_EMAIL` and `COST_ALERT_EMAIL`, the only settings made by hand;
 - the first push.
+
+### When a loaded table goes or moves
+
+Take the `destination` out of a contract, delete its job, or remove an environment's entry from
+`destination_servers.yaml`, and the table goes with the next deployment, in `dev` in the pull request's
+`dev-run` and in `prod` after the merge. Before Terraform deletes the load, CI runs `runtime/drop_table.py`
+through the load's own Glue job (`scripts/deploy_loads.py`). The views built on the table go with it. If the
+drop fails, nothing is deployed; once the cause is gone, run the job again. A failed drop stops nothing where no
+table can be: in a place no load ever finished in, or on a cluster that no longer exists. A run the ETL job starts
+between the drop and the deployment ends without building the table again. If a deployment is given up after the
+drop, the table comes back with the first load run more than an hour later.
+
+Point a server at another schema, database or cluster, and the old table is dropped in the same way. Right
+after the deployment, CI starts the load once, which fills the table in its new place; a deployment that stops
+in between leaves that to the next one. Meanwhile, readers find the table in neither place. `dev-run` starts
+every load anyway. Before the merge, apply the bootstrap for a new cluster or login, as for a new load. It keeps
+the way into the old place open while that is deployed, and closes it with the next apply after the move.
+Give an output another table name, and the new table starts empty: the output is written to a new folder from then on, so run its job for the earlier dates to bring them back.
+
+### Filling a table again
+
+A load notices most reasons to build its table again: changed columns, a missing table, another place. It
+can't notice a change made in the database itself, such as rows edited by hand or a restored backup. For
+that, start the load's Glue job once with the argument `--REBUILD true`: it fills the table from every date
+folder. A schema belongs to one project and environment, which its comment names; another project's load
+refuses it, since each would drop the other's tables.

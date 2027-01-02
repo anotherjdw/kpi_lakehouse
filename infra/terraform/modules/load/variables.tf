@@ -5,6 +5,11 @@ variable "name_prefix" {
   type        = string
 }
 
+variable "project" {
+  description = "The data product, which each load marks its schema with: another project's loads refuse the schema."
+  type        = string
+}
+
 variable "environment" {
   description = "Deployment environment (dev, prod). Each server's entry for it is the one used."
   type        = string
@@ -79,10 +84,9 @@ variable "etl_job_names" {
   type        = map(string)
 }
 
-variable "workflow_name" {
-  description = "The Glue workflow the loads' triggers join, holding their ETL jobs; null for standalone triggers."
-  type        = string
-  default     = null
+variable "job_workflows" {
+  description = "The full Glue workflow name of each ETL job that runs in one, keyed by job (module.glue.job_workflows): its load's trigger joins that workflow. The load of a job left out gets no trigger."
+  type        = map(string)
 }
 
 variable "role_arn" {

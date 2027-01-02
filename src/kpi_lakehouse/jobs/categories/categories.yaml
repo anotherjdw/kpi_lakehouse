@@ -25,12 +25,12 @@ job:
     max_concurrent_runs: null
     # Times Glue starts a failed run again: 0 to 3, or null for 0.
     max_retries: null
+  # When the job runs is set in etl_orchestration.yaml, not here.
   processing:
     type: backfill        # lookback | backfill; applies to every source's dates
     # The most days one run may read from any source: 1 to 3660, or null for no limit.
     # A run that would read more fails.
     max_days: 1
-    # schedule: cron(0 6 * * ? *)   # optional; AWS cron, UTC; only for a job with no upstream job
   alerting:
     # Alert when this job has written no SUCCEEDED run record for this many hours.
     # Set it to the gap between scheduled runs plus 2 hours (26 for a daily job), or null for no alarm.

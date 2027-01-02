@@ -95,13 +95,15 @@ def test_parse_arguments_reads_every_argument_terraform_sets() -> None:
             "--READERS", "serving_dev_readers",
             "--KEEP_TABLES_PATH", "s3://scripts/_load_keep/serving_dev.json",
             "--JOB_NAME", "kpi_lakehouse-dev-load-kpi_daily_sales", "--JOB_RUN_ID", "jr_1",
-            "--environment", "dev", "--enable-metrics", "true",
+            "--PROJECT", "kpi_lakehouse", "--environment", "dev", "--enable-metrics", "true",
         ]
     )  # fmt: skip
     assert args.DB_PORT == 5432
     assert args.DB_SCHEMA == "serving_dev"
     assert args.KEEP_TABLES_PATH == "s3://scripts/_load_keep/serving_dev.json"
-    assert args.environment == "dev"
+    assert (args.PROJECT, args.environment) == ("kpi_lakehouse", "dev")
+    # Terraform never sets it: a run is started with it.
+    assert args.REBUILD == "false"
 
 
 TERRAFORM_ARGUMENTS = {
@@ -114,6 +116,7 @@ TERRAFORM_ARGUMENTS = {
     "--DB_SCHEMA": "serving_dev",
     "--READERS": "none",
     "--KEEP_TABLES_PATH": "s3://scripts/_load_keep/serving_dev.json",
+    "--PROJECT": "kpi_lakehouse",
     "--environment": "dev",
 }
 
@@ -136,6 +139,13 @@ def test_parse_arguments_refuses_a_run_missing_an_argument_terraform_sets(
         parse_arguments(argv)
 
     assert left_out in capsys.readouterr().err
+
+
+def test_parse_arguments_refuses_a_rebuild_that_is_neither_true_nor_false() -> None:
+    """A run started by hand with a misspelt value stops rather than run as an ordinary load."""
+    argv = [part for pair in TERRAFORM_ARGUMENTS.items() for part in pair]
+    with pytest.raises(SystemExit):
+        parse_arguments([*argv, "--REBUILD", "yes"])
 
 
 @pytest.mark.parametrize(
@@ -515,8 +525,11 @@ def test_check_schema_owner_refuses_a_schema_another_role_owns() -> None:
     """Only a schema's owner can change its rights; anyone else gets a warning, not an error,
     so the load refuses a schema it doesn't own, naming both roles."""
     check_schema_owner("serving_dev", "load_dev", "load_dev")
-    with pytest.raises(ValueError, match="serving_dev is owned by admin, not by this load's"):
+    with pytest.raises(ValueError, match="serving_dev is owned by admin, not by this load's") as e:
         check_schema_owner("serving_dev", "admin", "load_dev")
+    # Neither ALTER SCHEMA nor the membership it needs is ever suggested.
+    assert "another schema name in destination_servers.yaml" in str(e.value)
+    assert "ALTER" not in str(e.value)
 
 
 # --- the entry scripts --------------------------------------------------------------------
@@ -742,6 +755,9 @@ def test_read_rows_keeps_the_values_of_a_file_put_by_hand_in_another_layout(
     ]
 
 
+OWN = load_module.stamp("kpi_lakehouse", "dev")
+
+
 class FakeConnection:
     """A JDBC connection that records how the load uses its transactions."""
 
@@ -759,10 +775,10 @@ class FakeConnection:
 
 
 def fake_prepare_database(
-    monkeypatch: pytest.MonkeyPatch, owner: str, roles: list[str]
+    monkeypatch: pytest.MonkeyPatch, owner: str, roles: list[str], comment: str | None = None
 ) -> list[str]:
-    """Replace prepare's SQL calls: the schema's owner, the login `load_dev`, the roles that
-    exist, the table existing, no role holding any right or passing one on."""
+    """Replace prepare's SQL calls: the schema's owner and comment, the login `load_dev`, the
+    roles that exist, the table existing, no role holding any right or passing one on."""
     statements: list[str] = []
 
     def query(connection: Any, sql: str) -> list[tuple[str | None, ...]]:
@@ -772,6 +788,9 @@ def fake_prepare_database(
         if "pg_get_userbyid" in sql:
             statements.append("query owner")
             return [(owner, "load_dev")]
+        if "to_regnamespace" in sql:
+            statements.append("query stamp")
+            return [(comment,)]
         if "pg_roles WHERE rolname IN" in sql:
             statements.append("query roles")
             return [(role,) for role in roles]
@@ -794,14 +813,16 @@ def test_prepare_creates_the_schema_and_takes_rights_away_under_the_lock_then_co
     commits before the reader roles are checked."""
     statements = fake_prepare_database(monkeypatch, "load_dev", ["reader_a"])
 
-    load_module.prepare(FakeConnection(statements), "serving_dev", LOAD, ["reader_a"])
+    load_module.prepare(FakeConnection(statements), "serving_dev", LOAD, ["reader_a"], OWN)
 
     lock = grants_lock_sql("serving_dev")
-    assert statements[:4] == [
+    assert statements[:6] == [
         "autocommit False",
         lock,
         'CREATE SCHEMA IF NOT EXISTS "serving_dev"',
         "query owner",
+        "query stamp",
+        """COMMENT ON SCHEMA "serving_dev" IS 'loads of kpi_lakehouse dev'""",
     ]
     commit = statements.index("commit")
     assert statements.index("query exists") < commit < statements.index("query roles")
@@ -820,10 +841,64 @@ def test_prepare_rolls_back_when_another_role_owns_the_schema(
     statements = fake_prepare_database(monkeypatch, "admin", ["reader_a"])
 
     with pytest.raises(ValueError, match="is owned by admin"):
-        load_module.prepare(FakeConnection(statements), "serving_dev", LOAD, ["reader_a"])
+        load_module.prepare(FakeConnection(statements), "serving_dev", LOAD, ["reader_a"], OWN)
 
     assert "rollback" in statements and "commit" not in statements
     assert not any(sql.startswith("REVOKE") for sql in statements)
+
+
+def test_prepare_refuses_another_projects_schema_before_it_changes_anything(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One login may own both projects' schemas, so only the stamp tells them apart."""
+    statements = fake_prepare_database(monkeypatch, "load_dev", [], "loads of web dev")
+
+    with pytest.raises(ValueError, match="belongs to the loads of web dev"):
+        load_module.prepare(FakeConnection(statements), "serving_dev", LOAD, [], OWN)
+
+    assert "rollback" in statements and "commit" not in statements
+    assert not any(sql.startswith(("REVOKE", "COMMENT", "DROP")) for sql in statements)
+
+
+@pytest.mark.parametrize(
+    ("comment", "expected"),
+    [
+        (None, OWN),
+        ("Tables for Tableau", f"Tables for Tableau\n{OWN}"),
+        (OWN, None),
+        (f"Tables for Tableau\n{OWN}", None),
+    ],
+)
+def test_check_stamp_marks_a_schema_once_and_keeps_its_comment(
+    comment: str | None, expected: str | None
+) -> None:
+    """A comment someone wrote on the schema stays; a schema already marked isn't written again."""
+    assert load_module.check_stamp("serving_dev", comment, OWN) == expected
+
+
+@pytest.mark.parametrize("other", ["loads of web dev", "loads of kpi_lakehouse prod"])
+def test_check_stamp_refuses_another_project_or_environment(other: str) -> None:
+    with pytest.raises(ValueError, match="a schema name of its own in destination_servers.yaml"):
+        load_module.check_stamp("serving_dev", other, OWN)
+
+
+PLACE = {"host": "shop-sim.cluster", "database": "shop", "schema": "serving_dev"}
+SAVED = {"watermark": "2026-12-04T06:28:00.000000Z"}
+
+
+@pytest.mark.parametrize("state", [SAVED, {**SAVED, **PLACE}])
+def test_table_watermark_reads_a_file_saved_for_this_place_or_before_places_were(
+    state: dict[str, str],
+) -> None:
+    """The files saved before the place was kept must not make every table rebuild."""
+    expected = datetime(2026, 12, 4, 6, 28, tzinfo=UTC)
+    assert load_module.table_watermark(state, PLACE) == expected
+
+
+@pytest.mark.parametrize("changed", sorted(PLACE))
+def test_table_watermark_is_none_for_another_place(changed: str) -> None:
+    assert load_module.table_watermark({**SAVED, **PLACE, changed: "other"}, PLACE) is None
+    assert load_module.table_watermark(None, PLACE) is None
 
 
 def test_prepare_commits_the_rights_taken_away_before_refusing_an_unknown_reader(
@@ -834,6 +909,8 @@ def test_prepare_commits_the_rights_taken_away_before_refusing_an_unknown_reader
     statements = fake_prepare_database(monkeypatch, "load_dev", ["reader_a"])
 
     with pytest.raises(ValueError, match="don't exist in the database: nobody"):
-        load_module.prepare(FakeConnection(statements), "serving_dev", LOAD, ["nobody", "reader_a"])
+        load_module.prepare(
+            FakeConnection(statements), "serving_dev", LOAD, ["nobody", "reader_a"], OWN
+        )
 
     assert "commit" in statements and "rollback" not in statements

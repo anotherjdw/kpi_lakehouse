@@ -215,6 +215,10 @@ read the lake. They are also refused when you undo a change on the same branch o
 example, a required column you made optional and recorded stays optional. A removed column can come back only as an optional one, in a type
 its older values fit.
 
+The rules apply from the moment `main` has the output's contract. Until then, a new output has no older folders, so its
+columns can change freely on its branch. An output `main` already has is held to them as soon as its contract gets a
+`destination`: its first load reads every older folder.
+
 These changes are allowed: removing a column that isn't in the key, adding an optional column, making a type wider
 without loss (`int` to `bigint`, `decimal(10,2)` to `decimal(12,2)`), making a required column optional when it isn't in
 the key, and any change to a description.
